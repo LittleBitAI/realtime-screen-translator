@@ -6,3 +6,19 @@ review_dir = "artifacts/review"
 scratch_dirs = "artifacts/"
 live_cmd = "node scripts/live.mjs"
 server_stop = ""
+
+[release]
+version_source = "src-tauri/tauri.conf.json"
+
+[release.android]
+build = "corepack pnpm install --frozen-lockfile; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $cfg = Join-Path $env:TEMP 'rst-before-build.json'; Set-Content -LiteralPath $cfg -Encoding ASCII -Value '{\"build\":{\"beforeBuildCommand\":\"corepack pnpm build\"}}'; $ErrorActionPreference = 'Continue'; $out = & cargo tauri android build --apk --target aarch64 --features app --ci -c $cfg -c $env:RELEASE_TAURI_CONFIG 2>&1 | Out-String; $code = $LASTEXITCODE; $ErrorActionPreference = 'Stop'; Write-Output $out; if ($code -ne 0) { if ($out -notmatch 'Failed to create a symbolic link' -or -not (Test-Path 'target/aarch64-linux-android/release/librealtime_screen_translator.so')) { exit $code }; New-Item -ItemType Directory -Force -Path 'src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a' | Out-Null; Copy-Item -LiteralPath 'target/aarch64-linux-android/release/librealtime_screen_translator.so' -Destination 'src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/librealtime_screen_translator.so' -Force; Push-Location 'src-tauri/gen/android'; try { ./gradlew.bat assembleUniversalRelease -x rustBuildUniversalRelease -x rustBuildArm64Release -PabiList=arm64-v8a -ParchList=arm64 -PtargetList=aarch64 } finally { Pop-Location }; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }"
+artifact = "src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
+application_id = "ai.littlebit.realtime_screen_translator"
+abi = "arm64-v8a"
+
+[release.desktop]
+build = "corepack pnpm install --frozen-lockfile; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $cfg = Join-Path $env:TEMP 'rst-before-build.json'; Set-Content -LiteralPath $cfg -Encoding ASCII -Value '{\"build\":{\"beforeBuildCommand\":\"corepack pnpm build\"}}'; cargo tauri build --bundles nsis --features app --ci -c $cfg -c $env:RELEASE_TAURI_CONFIG"
+artifact = "target/release/bundle/nsis/realtime-screen-translator_{version}_x64-setup.exe"
+exe = "target/release/realtime-screen-translator.exe"
+product_name = "realtime-screen-translator"
+publisher = "littlebit"
