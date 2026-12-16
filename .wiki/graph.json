@@ -115,7 +115,7 @@
   "read": 2,
   "orphans": 4,
   "pages": 8,
-  "decisions": 14,
-  "injectable_decisions": 4
+  "decisions": 16,
+  "injectable_decisions": 6
  }
 }
