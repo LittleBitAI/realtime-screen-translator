@@ -176,6 +176,10 @@ pub const KO_SCALE: f64 = 1.15;
 const FIT_MAX: u32 = 40;
 /// CSS `line-height` of the reader's text.
 pub const LINE: f64 = 1.2;
+/// Tighter `line-height` tried before shrinking below `0.75 * target`.
+pub const LINE_TIGHT: f64 = 1.12;
+/// Slight negative tracking (in em) paired with [`LINE_TIGHT`] on cramped lines.
+pub const TRACK_TIGHT: f64 = 0.02;
 
 /// Width of a character in em, as Korean fonts set it (wide for Hangul and
 /// Han, narrow for Latin and spaces), a little generous.
@@ -192,12 +196,18 @@ fn em(c: char) -> f64 {
 /// reader wraps it (`word-break: keep-all`), a word too long for a line
 /// broken anywhere. The size is chosen and the export drawn by these lines.
 pub fn wrap(ko: &str, font: f64, width: f64) -> Vec<String> {
+    wrap_tracked(ko, font, width, 0.0)
+}
+
+/// [`wrap`] with negative letter-spacing `track_em` applied to each glyph.
+pub fn wrap_tracked(ko: &str, font: f64, width: f64, track_em: f64) -> Vec<String> {
+    let adv = |c: char| (em(c) - track_em).max(0.2) * font;
     let mut lines = vec![];
     for part in ko.trim().split('\n') {
         let (mut line, mut used) = (String::new(), 0.0);
         for word in part.split(' ') {
-            let w: f64 = word.chars().map(|c| em(c) * font).sum();
-            let space = if used == 0.0 { 0.0 } else { em(' ') * font };
+            let w: f64 = word.chars().map(adv).sum();
+            let space = if used == 0.0 { 0.0 } else { adv(' ') };
             if used > 0.0 && used + space + w > width {
                 lines.push(std::mem::take(&mut line));
                 used = 0.0;
@@ -208,7 +218,7 @@ pub fn wrap(ko: &str, font: f64, width: f64) -> Vec<String> {
             if w > width {
                 // Broken across lines like `overflow-wrap: anywhere`.
                 for c in word.chars() {
-                    let cw = em(c) * font;
+                    let cw = adv(c);
                     if used > 0.0 && used + cw > width {
                         lines.push(std::mem::take(&mut line));
                         used = 0.0;
@@ -234,6 +244,23 @@ pub fn font_for(ko: &str, w: u32, h: u32, glyph: Option<f64>) -> u16 {
     let fits = |f: u32| wrap(ko, f as f64, w as f64).len() as f64 * f as f64 * LINE <= h as f64;
     let target = glyph.map_or(FIT_MAX, |g| (g * KO_SCALE).round().max(1.0) as u32);
     (1..=target.min(h.max(1))).rev().find(|&f| fits(f)).unwrap_or(1) as u16
+}
+
+/// Like [`font_for`], but tries tighter [`LINE_TIGHT`] / [`TRACK_TIGHT`]
+/// spacing before shrinking below `0.75 * target` (used for outline-flow
+/// starting size `flow_px` in the reader).
+pub fn font_for_tight(ko: &str, w: u32, h: u32, glyph: Option<f64>) -> u16 {
+    let target = glyph.map_or(FIT_MAX, |g| (g * KO_SCALE).round().max(1.0) as u32);
+    let top = target.min(h.max(1));
+    let comfort = ((target as f64) * 0.75).ceil().max(1.0) as u32;
+    let fits_normal = |f: u32| wrap(ko, f as f64, w as f64).len() as f64 * f as f64 * LINE <= h as f64;
+    if comfort <= top {
+        if let Some(f) = (comfort..=top).rev().find(|&f| fits_normal(f)) {
+            return f as u16;
+        }
+    }
+    let fits_tight = |f: u32| wrap_tracked(ko, f as f64, w as f64, TRACK_TIGHT).len() as f64 * f as f64 * LINE_TIGHT <= h as f64;
+    (1..=top).rev().find(|&f| fits_tight(f)).unwrap_or(1) as u16
 }
 
 /// Whether a corner rounded by `r` covers the pixel `a` in from its side and

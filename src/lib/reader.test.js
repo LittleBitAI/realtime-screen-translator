@@ -350,4 +350,84 @@ describe('reader page script', () => {
     ]);
     expect(document.querySelector('.rst-box').style.left).toBe('10%');
   });
+
+  it('applies tight line-height (1.12) and negative letter-spacing before shrinking below 0.75 * start or scaling', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('cors'); }));
+    const cramped = {
+      x: 100, y: 100, w: 120, h: 160, radius: 8, font_px: 20, outline: [],
+      text: [108, 108, 104, 144], ko: '잠깐만 기다려 봐 지금 설명할게!',
+    };
+    const invoke = vi.fn().mockResolvedValue(null).mockResolvedValueOnce({ ...page(null), boxes: [cramped] });
+    window.__TAURI_INTERNALS__ = { invoke };
+    const seen = [];
+    // Overflow while fontSize >= 8.5px and line-height is not tight; once tight
+    // spacing (1.12 / -0.02em) is active, it fits at 8.5px (> 0.75 * 10 = 7.5px)!
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(72);
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(52);
+    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(52);
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function () {
+      if (!this.classList?.contains('rst-text')) return 0;
+      const fs = parseFloat(this.style.fontSize) || 0;
+      seen.push({ fs, lh: this.style.lineHeight, ls: this.style.letterSpacing });
+      const tight = this.style.lineHeight === '1.12' && this.style.letterSpacing === '-0.02em';
+      return fs > 8.5 ? 90 : tight ? 70 : 80;
+    });
+    pagePicture('https://cdn.example/tight-spacing.jpg');
+
+    new Function(script)();
+
+    const text = await vi.waitFor(() => {
+      const t = document.querySelector('.rst-text');
+      expect(t).not.toBeNull();
+      return t;
+    });
+    expect(text.style.lineHeight).toBe('1.12');
+    expect(text.style.letterSpacing).toBe('-0.02em');
+    expect(text.style.transform).toBe('');
+    expect(parseFloat(text.style.fontSize)).toBeGreaterThanOrEqual(7.5);
+    const firstTight = seen.find((s) => s.lh === '1.12');
+    expect(firstTight).toBeDefined();
+    expect(firstTight.ls).toBe('-0.02em');
+    expect(firstTight.fs).toBeGreaterThan(7.5);
+  });
+
+  it('prefers outline flow with relaxed vertical-center tolerance over dropping back to a narrow inscribed rect', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('cors'); }));
+    const outline = [[100, 100], [220, 100], [220, 260], [100, 260]];
+    const balloon = {
+      x: 100, y: 100, w: 120, h: 160, radius: 0, font_px: 14, flow_px: 20,
+      ko: '이건 훨씬 커 보여야 해!', outline, text: [130, 130, 60, 100],
+    };
+    const invoke = vi.fn().mockResolvedValue(null).mockResolvedValueOnce({ ...page(null), boxes: [balloon] });
+    window.__TAURI_INTERNALS__ = { invoke };
+
+    const area = new DOMRect(50, 50, 60, 80);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+      if (this.classList?.contains('rst-text')) return area;
+      return new DOMRect(0, 0, 300, 400);
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(60);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(80);
+    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(60);
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(80);
+    // Simulate two flow lines slightly shifted vertically (bottomGap - topGap = 15.5px,
+    // > old 1.2 * 10 = 12px rejection, < new 1.6 * 11.2 = 17.92px) and with a slight
+    // line gap (14.5px vs 11.2px = 1.29x, < new 1.4x).
+    vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function () {
+      return [new DOMRect(60, 70, 40, 10), new DOMRect(62, 84.5, 36, 10)];
+    });
+    vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(60, 70, 40, 24.5));
+
+    pagePicture('https://cdn.example/flow-relax.jpg');
+    new Function(script)();
+
+    const text = await vi.waitFor(() => {
+      const t = document.querySelector('.rst-text');
+      expect(t).not.toBeNull();
+      return t;
+    });
+    expect(text.classList.contains('rst-flow')).toBe(true);
+    expect(parseFloat(text.style.fontSize)).toBeGreaterThanOrEqual(10);
+    expect(text.style.transform).toBe('');
+  });
 });

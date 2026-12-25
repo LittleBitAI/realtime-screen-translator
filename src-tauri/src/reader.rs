@@ -7,14 +7,15 @@
 
 use super::*;
 use crate::api::{LangIn, PageBox, PageIn, PageOut};
-use crate::gemini::PageItem;
 use crate::balloon;
+use crate::decision::{self, TinyCause};
+use crate::gemini::PageItem;
 use crate::layout::{self, PAD};
 use sha2::{Digest, Sha256};
 
 const LANG_SETTING: &str = "source_lang";
 // Raise this whenever what `laid_out` returns for a page can change.
-const LAYOUT: i64 = 1;
+const LAYOUT: i64 = 2;
 /// How far into a balloon, from its centre, the shape may grow: a balloon is
 /// about an ellipse, and a rectangle spanning 0.6 of it keeps its corners
 /// well inside the outline (0.6² + 0.6² < 1), spiky outlines included.
@@ -43,7 +44,9 @@ const OVER_ART: f64 = 1.5;
 const LINE_RUN: f64 = 1.0;
 /// The share of a balloon's width and height the Korean set along its
 /// outline is sized for at first (an oval's text runs about this far).
-const FLOW: f64 = 0.85;
+const FLOW: f64 = 0.90;
+/// Fraction of `balloon_2d` used when `bad_tight_box` expands a cramped box.
+const EXPAND_INNER: f64 = 0.78;
 /// A letter's size, as a share of the page's width, where no lettering was
 /// measured: what a rim round unmeasured lettering is sized from.
 const GLYPH_GUESS: f64 = 0.02;
@@ -174,9 +177,9 @@ impl Backend {
             return Ok(PageOut { width: w, height: h, saved: true, boxes, lettering_px, save_error });
         }
 
-        let (model, items) = match self.pages.unsaved(&page_key) {
+        let (model, mut items, fresh) = match self.pages.unsaved(&page_key) {
             // Read before, but not kept: only the saving is tried again.
-            Some(items) => (self.lock().model.clone(), items),
+            Some(items) => (self.lock().model.clone(), items, false),
             None => {
                 // Snapshot model and key together under one lock so a
                 // concurrent model switch can never pair one provider's
@@ -184,10 +187,22 @@ impl Backend {
                 let (model, key) = active_model_and_key(&self.lock())?;
                 let context = self.context(source, &lang)?;
                 let items = self.ask_page(bytes, mime, &lang, &context, &model, &key)?;
-                (model, items)
+                (model, items, true)
             }
         };
-        let (boxes, lettering_px) = laid_out(&items, &page, &lang);
+        let (mut boxes, lettering_px, meta) = laid_out_with_meta(&items, &page, &lang);
+        if fresh {
+            let key_opt = {
+                let st = self.lock();
+                gemini::provider_for_model(&model).and_then(|p| match p {
+                    gemini::Provider::Gemini => st.key.clone(),
+                    gemini::Provider::OpenAi => st.openai_key.clone(),
+                })
+            };
+            if let Some(key) = key_opt {
+                self.referee_flagged(&mut items, &mut boxes, &meta, lettering_px, &page, &lang, &model, &key);
+            }
+        }
         drop(page);
 
         let mut guard = self.lock();
@@ -339,6 +354,110 @@ impl Backend {
                     self.lock().notice = Some(error.0);
                 }
                 Err(error)
+            }
+        }
+    }
+
+    /// Selective, fail-open Decision referee executed ONLY on balloons
+    /// flagged as cramped or geometrically ambiguous, before caching.
+    #[allow(clippy::too_many_arguments)]
+    fn referee_flagged(
+        &self,
+        items: &mut [PageItem],
+        boxes: &mut [PageBox],
+        meta: &[BoxMeta],
+        usual_ko_px: Option<f64>,
+        page: &export::Rgb,
+        lang: &str,
+        model: &str,
+        key: &str,
+    ) {
+        let Some(provider) = gemini::provider_for_model(model) else { return };
+        let flagged: Vec<usize> = (0..boxes.len())
+            .filter(|&i| is_flagged(&items[i], &boxes[i], &meta[i], usual_ko_px))
+            .collect();
+        if flagged.is_empty() {
+            return;
+        }
+        let base = self.decision_base.as_deref().unwrap_or(match provider {
+            gemini::Provider::Gemini => self.gemini_base.as_str(),
+            gemini::Provider::OpenAi => self.openai_base.as_str(),
+        });
+        let dec_agent = decision::agent();
+        let gray = page.gray();
+        let pg = balloon::Page { w: page.w, h: page.h, px: &gray };
+        let vertical = lang == "ja";
+        let mut verbose: Vec<(usize, String, String, usize)> = vec![];
+        for i in flagged {
+            let rect = crop_bounds(&items[i], &boxes[i], page.w, page.h);
+            let Some(crop) = decision::crop_png(page, rect, 0.25) else { continue };
+            let query = decision::RefereeQuery {
+                crop_png: &crop,
+                src: &items[i].src,
+                ko: &items[i].ko,
+                lang,
+                font_px: boxes[i].flow_px.unwrap_or(boxes[i].font_px).max(boxes[i].font_px),
+                usual_ko_px,
+            };
+            let Some(verdict) = decision::evaluate(&dec_agent, provider, base, key, &query) else {
+                // Fail open: keep Layer 1 deterministic layout on any error/timeout.
+                continue;
+            };
+            if !verdict.is_dialogue() {
+                drop_box(&mut boxes[i]);
+                continue;
+            }
+            match verdict.tiny_cause {
+                TinyCause::BadTightBox => {
+                    expand_tight_box(&items[i], &mut boxes[i], usual_ko_px, page.w, page.h);
+                }
+                TinyCause::MergedBalloons => {
+                    split_merged_box(&items[i], &mut boxes[i], &pg, vertical, usual_ko_px);
+                }
+                TinyCause::TranslationTooVerbose => {
+                    let target_px = usual_ko_px
+                        .unwrap_or_else(|| boxes[i].flow_px.unwrap_or(boxes[i].font_px).max(12) as f64)
+                        .max(10.0);
+                    let budget = hangul_budget(&boxes[i], target_px);
+                    verbose.push((i, items[i].src.clone(), items[i].ko.clone(), budget));
+                }
+                TinyCause::IntentionalSmallText | TinyCause::FitOk => {}
+            }
+        }
+        // At most 1 batched concise re-translation pass per page.
+        if !verbose.is_empty() {
+            let batch: Vec<(String, String, usize)> = verbose
+                .iter()
+                .map(|(_, src, ko, budget)| (src.clone(), ko.clone(), *budget))
+                .collect();
+            let vlm_agent = gemini::agent();
+            let may_send = || {
+                self.lock().gemini_requests += 1;
+                true
+            };
+            let result = match provider {
+                gemini::Provider::Gemini => {
+                    let client = gemini::Client { agent: &vlm_agent, base: &self.gemini_base, model, key };
+                    client.retranslate_concise(&batch, &may_send)
+                }
+                gemini::Provider::OpenAi => {
+                    gemini::retranslate_concise_openai(&vlm_agent, &self.openai_base, model, key, &batch, &may_send)
+                }
+            };
+            if let Ok(shorter_lines) = result {
+                for ((idx, _, orig_ko, _), shorter) in verbose.into_iter().zip(shorter_lines) {
+                    let trimmed = shorter.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let orig_len = orig_ko.chars().filter(|c| !c.is_whitespace()).count();
+                    let new_len = trimmed.chars().filter(|c| !c.is_whitespace()).count();
+                    if new_len <= orig_len {
+                        items[idx].ko = trimmed.to_string();
+                        boxes[idx].ko = trimmed.to_string();
+                        refit_box_font(&mut boxes[idx], usual_ko_px);
+                    }
+                }
             }
         }
     }
@@ -520,18 +639,206 @@ pub(crate) fn shapes(items: &[PageItem], page: &export::Rgb, lang: &str) -> Vec<
     laid_out(items, page, lang).0
 }
 
+/// Per-balloon diagnostic signals recorded during deterministic layout, used
+/// to flag cramped or geometrically ambiguous balloons for the Decision referee.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BoxMeta {
+    pub rectish: bool,
+    pub clear_shrunk: bool,
+    pub hosted_conflict: bool,
+    pub split_conflict: bool,
+}
+
+fn is_flagged(item: &PageItem, b: &PageBox, meta: &BoxMeta, usual_ko_px: Option<f64>) -> bool {
+    if b.w == 0 || b.h == 0 {
+        return false;
+    }
+    let effective = b.flow_px.unwrap_or(b.font_px).max(b.font_px) as f64;
+    let cramped_vs_usual = usual_ko_px.is_some_and(|u| u >= 6.0 && effective < 0.65 * u);
+    let heavy_shrink = b.flow_px.is_some_and(|fp| (b.font_px as f64) < 0.65 * (fp as f64))
+        || (usual_ko_px.is_none()
+            && b.font_px > 0
+            && b.font_px < 10
+            && item.ko.chars().filter(|c| !c.is_whitespace()).count() >= 10);
+    // Only treat `rectish` with `balloon_2d` as ambiguous when the result is
+    // actually undersized or multi-line cramped — a spacious 1-line greeting
+    // stays at 0 Decision calls.
+    let wrapped_lines = layout::wrap(&item.ko, b.font_px.max(1) as f64, b.text[2].max(1) as f64).len();
+    let ambiguous_rectish = meta.rectish
+        && item.balloon.is_some()
+        && (usual_ko_px.is_some_and(|u| effective < 0.85 * u)
+            || b.font_px < 14
+            || (b.font_px < 16 && wrapped_lines >= 2));
+    cramped_vs_usual || heavy_shrink || ambiguous_rectish || meta.clear_shrunk || meta.hosted_conflict || meta.split_conflict
+}
+
+fn crop_bounds(item: &PageItem, b: &PageBox, w: u32, h: u32) -> [f64; 4] {
+    let mut r = [b.x as f64, b.y as f64, (b.x + b.w as i64) as f64, (b.y + b.h as i64) as f64];
+    let t = px(item.text, w, h);
+    r = [r[0].min(t[0]), r[1].min(t[1]), r[2].max(t[2]), r[3].max(t[3])];
+    if let Some(bal) = item.balloon.map(|bb| px(bb, w, h)) {
+        r = [r[0].min(bal[0]), r[1].min(bal[1]), r[2].max(bal[2]), r[3].max(bal[3])];
+    }
+    r
+}
+
+fn drop_box(b: &mut PageBox) {
+    b.w = 0;
+    b.h = 0;
+    b.radius = 0;
+    b.font_px = 0;
+    b.flow_px = None;
+    b.outline.clear();
+    b.text = [b.x, b.y, 0, 0];
+    b.parts.clear();
+    b.patch = None;
+}
+
+fn hangul_budget(b: &PageBox, target_px: f64) -> usize {
+    let area_w = b.text[2].max(1) as f64;
+    let area_h = b.text[3].max(1) as f64;
+    let cols = (area_w / target_px.max(1.0)).floor().max(1.0);
+    let rows = (area_h / (target_px.max(1.0) * layout::LINE_TIGHT)).floor().max(1.0);
+    (cols * rows * 0.9).floor().clamp(4.0, 80.0) as usize
+}
+
+fn refit_box_font(b: &mut PageBox, usual_ko_px: Option<f64>) {
+    let glyph = usual_ko_px.map(|u| u / layout::KO_SCALE);
+    let tw = b.text[2].max(1) as u32;
+    let th = b.text[3].max(1) as u32;
+    let font = layout::font_for(&b.ko, tw, th, glyph);
+    b.font_px = font;
+    if !b.outline.is_empty() && b.parts.is_empty() {
+        let bw = (FLOW * b.w as f64).max(1.0) as u32;
+        let bh = (FLOW * b.h as f64).max(1.0) as u32;
+        let flow = layout::font_for_tight(&b.ko, bw, bh, glyph);
+        b.flow_px = Some(font.max(flow));
+    }
+    if b.parts.len() > 1 {
+        let rects: Vec<[f64; 4]> = b
+            .parts
+            .iter()
+            .map(|p| [p.text[0] as f64, p.text[1] as f64, (p.text[0] + p.text[2]) as f64, (p.text[1] + p.text[3]) as f64])
+            .collect();
+        let shares = vec![1.0; rects.len()];
+        if let Some(runs) = share_out(&b.ko, "", &rects, &shares) {
+            for (part, ko) in b.parts.iter_mut().zip(runs) {
+                part.font_px = layout::font_for(&ko, part.text[2].max(1) as u32, part.text[3].max(1) as u32, glyph);
+                part.ko = ko;
+            }
+            b.font_px = b.parts.iter().map(|p| p.font_px).min().unwrap_or(font);
+        }
+    }
+}
+
+fn expand_tight_box(item: &PageItem, b: &mut PageBox, usual_ko_px: Option<f64>, page_w: u32, page_h: u32) {
+    let cur = [b.x as f64, b.y as f64, (b.x + b.w as i64) as f64, (b.y + b.h as i64) as f64];
+    let target = match item.balloon.map(|bb| px(bb, page_w, page_h)) {
+        Some(bal) => {
+            let (cx, cy) = ((bal[0] + bal[2]) / 2.0, (bal[1] + bal[3]) / 2.0);
+            let (hw, hh) = ((bal[2] - bal[0]) / 2.0 * EXPAND_INNER, (bal[3] - bal[1]) / 2.0 * EXPAND_INNER);
+            [
+                cur[0].min(cx - hw).max(0.0),
+                cur[1].min(cy - hh).max(0.0),
+                cur[2].max(cx + hw).min(page_w as f64),
+                cur[3].max(cy + hh).min(page_h as f64),
+            ]
+        }
+        None => {
+            let (mx, my) = ((b.w as f64) * 0.25, (b.h as f64) * 0.25);
+            [
+                (cur[0] - mx).max(0.0),
+                (cur[1] - my).max(0.0),
+                (cur[2] + mx).min(page_w as f64),
+                (cur[3] + my).min(page_h as f64),
+            ]
+        }
+    };
+    let (x0, y0, x1, y1) = (target[0].round() as i64, target[1].round() as i64, target[2].round() as i64, target[3].round() as i64);
+    let (nw, nh) = ((x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32);
+    if nw as u64 * nh as u64 <= b.w as u64 * b.h as u64 {
+        return;
+    }
+    let pad = PAD as i64;
+    b.x = x0;
+    b.y = y0;
+    b.w = nw;
+    b.h = nh;
+    b.text = [x0 + pad, y0 + pad, (nw as i64 - 2 * pad).max(1), (nh as i64 - 2 * pad).max(1)];
+    b.outline.clear();
+    b.patch = None;
+    b.parts.clear();
+    b.radius = (nw.min(nh) / 4).min(layout::MAX_RADIUS) as u16;
+    let glyph = usual_ko_px.map(|u| u / layout::KO_SCALE);
+    let new_font = layout::font_for(&b.ko, b.text[2] as u32, b.text[3] as u32, glyph);
+    b.font_px = b.font_px.max(new_font);
+    b.flow_px = Some(b.font_px.max(layout::font_for_tight(&b.ko, b.text[2] as u32, b.text[3] as u32, glyph)));
+}
+
+fn split_merged_box(item: &PageItem, b: &mut PageBox, pg: &balloon::Page<'_>, vertical: bool, usual_ko_px: Option<f64>) {
+    let bx = b.x as f64;
+    let by = b.y as f64;
+    let bw = b.w as f64;
+    let bh = b.h as f64;
+    let block = balloon::Block {
+        bounds: [bx, by, bx + bw, by + bh],
+        letters: item.src.chars().filter(|c| c.is_alphanumeric()).count().max(2),
+        glyph: usual_ko_px.map(|u| u / layout::KO_SCALE).unwrap_or(16.0),
+        in_balloon: !b.outline.is_empty(),
+    };
+    let half_letters = (block.letters / 2).max(1);
+    let (h1, h2) = if vertical || bw >= bh {
+        ([bx, by, bx + bw / 2.0, by + bh], [bx + bw / 2.0, by, bx + bw, by + bh])
+    } else {
+        ([bx, by, bx + bw, by + bh / 2.0], [bx, by + bh / 2.0, bx + bw, by + bh])
+    };
+    let [r1, r2] = match balloon::split(pg, &block, [(h1, half_letters), (h2, half_letters)]) {
+        Some([a, c]) => [a.bounds, c.bounds],
+        None => [h1, h2],
+    };
+    let pad = PAD as i64;
+    let to_text = |r: [f64; 4]| {
+        let x0 = r[0].round() as i64 + pad;
+        let y0 = r[1].round() as i64 + pad;
+        let tw = (r[2].round() as i64 - r[0].round() as i64 - 2 * pad).max(1);
+        let th = (r[3].round() as i64 - r[1].round() as i64 - 2 * pad).max(1);
+        [x0, y0, tw, th]
+    };
+    let shares = [((r1[2] - r1[0]) * (r1[3] - r1[1])).max(1.0), ((r2[2] - r2[0]) * (r2[3] - r2[1])).max(1.0)];
+    let Some(runs) = share_out(&item.ko, &item.src, &[r1, r2], &shares) else { return };
+    let glyph = usual_ko_px.map(|u| u / layout::KO_SCALE);
+    let parts: Vec<layout::Part> = [r1, r2]
+        .into_iter()
+        .zip(runs)
+        .map(|(r, ko)| {
+            let text = to_text(r);
+            let font_px = layout::font_for(&ko, text[2] as u32, text[3] as u32, glyph);
+            layout::Part { text, font_px, ko }
+        })
+        .collect();
+    b.font_px = parts.iter().map(|p| p.font_px).min().unwrap_or(b.font_px);
+    b.flow_px = None;
+    b.parts = parts;
+}
+
 /// [`shapes`], with the size Korean takes to read as large as the page's
 /// usual lettering (page pixels; none where no lettering is found): the
 /// reader sets no Korean smaller than that where the page is shown so
 /// small that it is under 7 px (a two-page spread across a phone).
 pub(crate) fn laid_out(items: &[PageItem], page: &export::Rgb, lang: &str) -> (Vec<PageBox>, Option<f64>) {
+    let (boxes, lettering_px, _) = laid_out_with_meta(items, page, lang);
+    (boxes, lettering_px)
+}
+
+pub(crate) fn laid_out_with_meta(items: &[PageItem], page: &export::Rgb, lang: &str) -> (Vec<PageBox>, Option<f64>, Vec<BoxMeta>) {
     let (w, h) = (page.w, page.h);
     let gray = page.gray();
     let pg = balloon::Page { w, h, px: &gray };
     let vertical = lang == "ja";
     // Gemini's boxes say roughly where; the lettering on the page says exactly.
     let mut blocks = balloon::blocks(&pg, vertical);
-    let lettering_px = balloon::usual(&blocks).map(|g| g * layout::KO_SCALE);
+    let usual_glyph = balloon::usual(&blocks);
+    let lettering_px = usual_glyph.map(|g| g * layout::KO_SCALE);
     let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
     let mut wanted: Vec<([f64; 4], usize)> = items.iter().map(|it| (px(it.text, w, h), letters(&it.src))).collect();
     let mut on = balloon::assign(&wanted, &blocks, w);
@@ -563,12 +870,19 @@ pub(crate) fn laid_out(items: &[PageItem], page: &export::Rgb, lang: &str) -> (V
     // a narration on the art and the balloon it ends on; p11, two shouts in
     // one balloon): each is then covered as what it is.
     let speakers: Vec<&str> = items.iter().map(|it| it.speaker.as_str()).collect();
+    let mut split_conflict = vec![false; items.len()];
     for (i, k) in hosts(&wanted, &blocks, &on, &speakers).into_iter().enumerate().filter_map(|(i, k)| Some((i, k?))) {
         let Some(j) = on[k] else { continue };
-        if let Some([own, other]) = balloon::split(&pg, &blocks[j], [wanted[k], wanted[i]]) {
-            blocks[j] = own;
-            blocks.push(other);
-            on[i] = Some(blocks.len() - 1);
+        match balloon::split(&pg, &blocks[j], [wanted[k], wanted[i]]) {
+            Some([own, other]) => {
+                blocks[j] = own;
+                blocks.push(other);
+                on[i] = Some(blocks.len() - 1);
+            }
+            None => {
+                split_conflict[i] = true;
+                split_conflict[k] = true;
+            }
         }
     }
     // Lettering on the art with only white edging round its strokes (a
@@ -598,8 +912,13 @@ pub(crate) fn laid_out(items: &[PageItem], page: &export::Rgb, lang: &str) -> (V
             // out at its sentence ends between the cover (first) and them,
             // as the letters each holds.
             // The line's lettering size: its largest, where a reading is
-            // lettered small over it ("nana" over "7!", ch256 p4).
-            let glyph = on[i].map(|j| pieces[i].iter().filter_map(|p| all.iter().find(|b| b.bounds == *p)).map(|b| b.glyph).fold(blocks[j].glyph, f64::max));
+            // lettered small over it ("nana" over "7!", ch256 p4), guarded
+            // against collapsing onto furigana/punctuation outliers.
+            let glyph = on[i].map(|j| {
+                let raw = pieces[i].iter().filter_map(|p| all.iter().find(|b| b.bounds == *p)).map(|b| b.glyph).fold(blocks[j].glyph, f64::max);
+                let block_letters: usize = pieces[i].iter().filter_map(|p| all.iter().find(|b| b.bounds == *p)).map(|b| b.letters).sum::<usize>().max(blocks[j].letters);
+                balloon::guard_glyph(raw, usual_glyph, block_letters, wanted[i].1)
+            });
             let within = |p: &[f64; 4], c: [f64; 4]| p[0] >= c[0] && p[1] >= c[1] && p[2] <= c[2] && p[3] <= c[3];
             let letters_in = |c: [f64; 4]| -> f64 {
                 pieces[i].iter().filter(|p| within(p, c)).filter_map(|p| all.iter().find(|b| b.bounds == *p)).map(|b| b.letters as f64).sum()
@@ -776,14 +1095,11 @@ let found = on[i].and_then(|j| {
                     let b = tone.iter().fold(b, |b, r| [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])]);
                     // A line in one balloon the reader sets along its
                     // outline, wider through the middle than any rectangle
-                    // in it: the size starts from the cover's own extent
-                    // round the text, and the reader steps it down until
-                    // every line is inside.
+                    // in it: the size starts from the cover's full height
+                    // and width with tight spacing tried before shrinking.
                     let flow = {
                         let [l, t, r, btm] = f.bounds;
-                        let cy = (y0 + y1) / 2;
-                        let fh = 2 * (cy - t).min(btm - cy);
-                        layout::font_for(&it.ko, (FLOW * (r - l) as f64) as u32, (FLOW * fh as f64) as u32, f.glyph)
+                        layout::font_for_tight(&it.ko, (FLOW * (r - l) as f64) as u32, (FLOW * (btm - t) as f64) as u32, f.glyph)
                     };
                     let font = layout::font_for(&it.ko, tw, th, f.glyph);
                     PageBox {
@@ -838,7 +1154,7 @@ let found = on[i].and_then(|j| {
                         None => texts[i],
                     };
                     let glyph = match on[i] {
-                        Some(j) => Some(blocks[j].glyph),
+                        Some(j) => Some(balloon::guard_glyph(blocks[j].glyph, usual_glyph, blocks[j].letters, wanted[i].1)),
                         None => {
                             let strokes: Vec<(i64, i64)> = (t[1].max(0.0) as i64..(t[3] as i64).min(h as i64))
                                 .flat_map(|y| (t[0].max(0.0) as i64..(t[2] as i64).min(w as i64)).map(move |x| (x, y)))
@@ -847,7 +1163,7 @@ let found = on[i].and_then(|j| {
                             // Lines found over the art (a box Gemini put on the
                             // hair, ch256 p10 "YODEL-AY-HEE!") are as tall as
                             // the box: no letter is taller than a letter can be.
-                            balloon::glyph(&strokes, vertical).map(|g| g.min(balloon::LETTER_MAX * w as f64))
+                            balloon::glyph(&strokes, vertical).map(|g| balloon::guard_glyph(g.min(balloon::LETTER_MAX * w as f64), usual_glyph, 0, wanted[i].1))
                         }
                     };
                     // Sized for its own share of a line shared with pieces apart.
@@ -939,7 +1255,23 @@ let found = on[i].and_then(|j| {
         })
         .collect();
     let (boxes, rectish): (Vec<PageBox>, Vec<bool>) = boxes.into_iter().unzip();
-    (clear_texts(boxes, &texts, &rectish), lettering_px)
+    let mut meta: Vec<BoxMeta> = (0..boxes.len())
+        .map(|i| BoxMeta {
+            rectish: rectish[i],
+            clear_shrunk: false,
+            hosted_conflict: host[i].is_some() || host.iter().any(|h| *h == Some(i)),
+            split_conflict: split_conflict[i],
+        })
+        .collect();
+    let before_areas: Vec<i64> = boxes.iter().map(|b| b.text[2] * b.text[3]).collect();
+    let boxes = clear_texts(boxes, &texts, &rectish);
+    for (i, (b, before)) in boxes.iter().zip(before_areas).enumerate() {
+        let after = b.text[2] * b.text[3];
+        if before > 0 && (after as f64) < 0.75 * (before as f64) {
+            meta[i].clear_shrunk = true;
+        }
+    }
+    (boxes, lettering_px, meta)
 }
 
 /// The text areas of covers with no balloon (`rectish`) cut back from the
@@ -1282,7 +1614,7 @@ mod tests {
 
     #[test]
     fn layout_version_pins_the_shape_and_lettering_output() {
-        const PINNED_LAYOUT: i64 = 1;
+        const PINNED_LAYOUT: i64 = 2;
         const PIN: &str = "853eb322242788aeb03a3c1e3d6df1e5759a5a020534bbc4273effdf19798cd3";
         let page = export::decode_page(include_bytes!("../tests/fixtures/page.jpg")).unwrap();
         let items = [PageItem { src: "HELLO".into(), ..item([0.15, 0.2, 0.25, 0.3], Some([0.05, 0.1, 0.35, 0.5])) }];

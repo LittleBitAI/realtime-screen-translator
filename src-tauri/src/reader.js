@@ -174,7 +174,7 @@
         white-space:pre-line;text-wrap:balance;overflow:hidden;
         text-shadow:${HALO}}
       .rst-text.rst-flow{display:block}
-      .rst-side{shape-margin:min(0.5em,6%)}
+      .rst-side{shape-margin:min(0.25em,3%)}
       .rst-box.rst-peek{opacity:.12}
       .rst-chip{position:absolute;left:6px;top:6px;padding:4px 8px;border-radius:12px;background:rgba(17,24,39,.85);
         color:#fff;font:600 12px system-ui,sans-serif;pointer-events:auto}
@@ -733,6 +733,9 @@
   // read, and only a word wider than the balloon anywhere.
   const READABLE = 7;
   const WORDS_KEEP = 0.7;
+  const TIGHT_AT = 0.75;
+  const TIGHT_LINE = '1.12';
+  const TIGHT_TRACK = '-0.02em';
   function fitFont(box, shownWidth) {
     const fill = box.querySelector('.rst-fill');
     if (fill) fill.style.borderRadius = `${Number(box.dataset.radius) * shownWidth}px`;
@@ -768,9 +771,10 @@
     const cy = ty + th / 2;
     const row = spanAt(b.outline, cy, tx + tw / 2);
     const cx = row ? (row[0] + row[1]) / 2 : tx + tw / 2;
-    const half = Math.min(cy - oy0, oy1 - cy);
-    if (!(half > 0) || !(cx > ax && cx < ar)) return;
-    const f = { outline: b.outline, x: ax, y: cy - half, w: ar - ax, h: 2 * half, cx };
+    if (!(oy1 > oy0) || !(cx > ax && cx < ar)) return;
+    // Use the balloon's full vertical outline span so slightly off-center
+    // lettering does not discard usable space above or below it.
+    const f = { outline: b.outline, x: ax, y: oy0, w: ar - ax, h: oy1 - oy0, cx };
     f.rect = [text.style.left, text.style.top, text.style.width, text.style.height, text.dataset.font];
     f.area = [pct(f.x - b.x, b.w), pct(f.y - b.y, b.h), pct(f.w, b.w), pct(f.h, b.h), String(font)];
     // Each band of rows keeps out what any of its rows has outside, as
@@ -853,18 +857,17 @@
     // Pushed off the middle by a narrow outline above them, the lines are
     // set smaller rather than low in the balloon.
     const first = rects();
-    const step = parseFloat(getComputedStyle(text).fontSize) * 1.2;
-    if (Math.abs(a.bottom - first[first.length - 1].bottom - (first[0].top - a.top)) > step) return true;
+    const cs = getComputedStyle(text);
+    const step = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.12;
+    if (Math.abs(a.bottom - first[first.length - 1].bottom - (first[0].top - a.top)) > Math.max(step * 1.6, a.height * 0.18)) return true;
     const k = a.width / f.w;
     if (!(k > 0)) return false;
-    const tol = 1 / k;
+    const tol = 1.5 / k;
     // A band too narrow for a line leaves a gap among them (ch256 p12,
-    // "아... 아버 / / 지...!"), and a quarter line already shows (p11, "이건
-    // 허위 / / 광고야!" in the narrow half of a joined balloon): set
-    // smaller, the lines run on.
+    // "아... 아버 / / 지...!"): set smaller, the lines run on.
     const rs = rects();
     const tops = [...new Set(rs.map((r) => Math.round(r.top)))].sort((p, q) => p - q);
-    if (tops.some((t, i) => i > 0 && t - tops[i - 1] > step * 1.25)) return true;
+    if (tops.some((t, i) => i > 0 && t - tops[i - 1] > step * 1.4)) return true;
     return rs.some((r) => {
       const [y0, y1] = [f.y + (r.top - a.top) / k, f.y + (r.bottom - a.top) / k];
       const [x0, x1] = [f.x + (r.left - a.left) / k, f.x + (r.right - a.left) / k];
@@ -880,7 +883,7 @@
   // no lines beside floats. Both sides are drawn in as far as the lines
   // stay as many, as tall, and inside the balloon, as balancing would.
   function squeeze(text, px) {
-    for (const side of text.querySelectorAll('.rst-side')) side.style.shapeMargin = px ? `calc(min(0.5em, 6%) + ${px}px)` : '';
+    for (const side of text.querySelectorAll('.rst-side')) side.style.shapeMargin = px ? `calc(min(0.25em, 3%) + ${px}px)` : '';
   }
 
   function balance(text, lines) {
@@ -964,21 +967,35 @@
     text.style.overflowWrap = 'normal';
     text.style.overflow = '';
     text.style.transform = '';
+    const setTight = (tight) => {
+      text.style.lineHeight = tight ? TIGHT_LINE : '';
+      text.style.letterSpacing = tight ? TIGHT_TRACK : '';
+    };
+    setTight(false);
     const f = text.rstFlow;
     if (f) {
       squeeze(text, 0);
       f.words.textContent = f.tied;
     }
-    let kept = !shrink(Math.max(READABLE, start * WORDS_KEEP));
-    if (!kept && f && f.tied !== f.plain) {
-      f.words.textContent = f.plain;
-      kept = !shrink(Math.max(READABLE, start * WORDS_KEEP));
-    }
+    const comfortFloor = Math.max(READABLE, start * TIGHT_AT);
+    const keepFloor = Math.max(READABLE, start * WORDS_KEEP);
+    const tryKeep = (words) => {
+      if (f) f.words.textContent = words;
+      setTight(false);
+      if (!shrink(comfortFloor)) return true;
+      // Apply tighter line-height and slight negative tracking before shrinking
+      // below 0.75 * start or falling back to transform scaling.
+      setTight(true);
+      return !shrink(keepFloor);
+    };
+    let kept = tryKeep(f ? f.tied : null);
+    if (!kept && f && f.tied !== f.plain) kept = tryKeep(f.plain);
     if (f && kept) balance(text, lines);
     if (kept) return 2;
     // Along the outline the words stay whole: broken there, "걸 / 로 잡 /
     // 아줄 / 게—!" (ch257 p17).
     if (f) return 0;
+    setTight(true);
     // Between syllables, as Korean may break, but never ahead of the
     // punctuation that ends a word: "무서워하지 않았어...?" keeps its
     // "...?", "젠장...!" its "!" (ch257 p18, p19). Lines filled in turn,

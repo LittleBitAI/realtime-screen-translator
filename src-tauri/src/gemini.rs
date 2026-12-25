@@ -146,6 +146,17 @@ impl Client<'_> {
         self.generate(vec![json!({"text": text})], TRANSLATE_PREFILL, "ko", lines.len(), may_send)
     }
 
+    /// Batched concise Korean re-translation for balloons flagged as too
+    /// verbose for their bubble outline, with explicit Hangul char budgets.
+    pub fn retranslate_concise(
+        &self,
+        items: &[(String, String, usize)],
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<Vec<String>, GeminiError> {
+        let text = concise_prompt(items);
+        self.generate(vec![json!({"text": text})], TRANSLATE_PREFILL, "ko", items.len(), may_send)
+    }
+
     /// The dialogue balloons of one manga page (`mime` picture bytes) whose
     /// text is in `lang` (`ja` or `en`), each with its speaker and Korean, in
     /// reading order. Sound effects and text drawn into the art are left out.
@@ -313,6 +324,92 @@ pub fn read_page_openai(
                 _ => GeminiError::Refused(status),
             })
         }
+    }
+}
+
+/// Prompt for one batched concise re-translation pass with an explicit
+/// Hangul character budget per flagged balloon.
+pub fn concise_prompt(items: &[(String, String, usize)]) -> String {
+    let entries: Vec<Value> = items
+        .iter()
+        .map(|(src, ko, budget)| json!({"src": src, "ko": ko, "max_hangul_chars": budget}))
+        .collect();
+    format!(
+        "Shorten each Korean manga translation so it fits tightly inside its speech balloon while keeping \
+         the exact meaning, speaker tone (banmal/jondaetmal), and emotion. Stay within each entry's \
+         max_hangul_chars budget (counting non-space characters) whenever possible. Answer only with JSON \
+         {{\"ko\": [...]}} holding exactly {} strings in the same order.\n{}",
+        items.len(),
+        serde_json::to_string(&entries).unwrap_or_default()
+    )
+}
+
+/// Batched concise re-translation via OpenAI Chat Completions with strict
+/// JSON schema output.
+pub fn retranslate_concise_openai(
+    agent: &ureq::Agent,
+    base: &str,
+    model: &str,
+    key: &str,
+    items: &[(String, String, usize)],
+    may_send: &dyn Fn() -> bool,
+) -> Result<Vec<String>, GeminiError> {
+    let url = format!("{}/v1/chat/completions", base.trim_end_matches('/'));
+    let body = json!({
+        "model": model,
+        "messages": [
+            {"role": "user", "content": concise_prompt(items)}
+        ],
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "concise_ko_lines",
+                "strict": true,
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "ko": {
+                            "type": "array",
+                            "items": {"type": "string"}
+                        }
+                    },
+                    "required": ["ko"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "temperature": 0.2,
+        "max_completion_tokens": 2048
+    });
+    if !may_send() {
+        return Err(GeminiError::Cancelled);
+    }
+    let resp = agent
+        .post(&url)
+        .header("Authorization", format!("Bearer {key}"))
+        .header("content-type", "application/json")
+        .send(body.to_string());
+    let mut resp = match resp {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("openai concise retranslation failed: {e}");
+            return Err(GeminiError::Unreachable);
+        }
+    };
+    let status = resp.status().as_u16();
+    let text = resp.body_mut().read_to_string().unwrap_or_default();
+    match status {
+        200 => {
+            let v: Value = serde_json::from_str(&text).map_err(|_| GeminiError::Unreadable)?;
+            let content = v["choices"][0]["message"]["content"].as_str().ok_or(GeminiError::Unreadable)?;
+            parse(TRANSLATE_PREFILL, content, "ko", items.len()).ok_or(GeminiError::Unreadable)
+        }
+        401 | 403 => Err(GeminiError::KeyInvalid),
+        _ => Err(match status {
+            429 => GeminiError::Quota,
+            500..=599 => GeminiError::Busy,
+            _ => GeminiError::Refused(status),
+        }),
     }
 }
 

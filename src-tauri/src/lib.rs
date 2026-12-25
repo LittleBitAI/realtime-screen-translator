@@ -11,6 +11,7 @@ pub mod api;
 pub mod app;
 pub mod backend;
 pub mod balloon;
+pub mod decision;
 pub mod detect;
 pub mod export;
 #[cfg(not(windows))]
