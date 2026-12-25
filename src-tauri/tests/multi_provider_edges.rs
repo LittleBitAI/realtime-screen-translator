@@ -258,6 +258,81 @@ fn openai_gpt_6_luna_uses_chat_completions_with_bearer_and_json_schema() {
 }
 
 #[test]
+fn openai_gpt_6_luna_accepts_spaced_and_indented_json_responses() {
+    let cases = [
+        r#"{"items": [{"box_2d": [150, 200, 250, 300], "balloon_2d": null, "speaker": "Hero", "src": "HI", "ko": "안녕"}]}"#,
+        "{\n  \"items\": [\n    {\n      \"box_2d\": [150, 200, 250, 300],\n      \"balloon_2d\": [50, 100, 350, 500],\n      \"speaker\": \"Hero\",\n      \"src\": \"HELLO\",\n      \"ko\": \"반가워\"\n    }\n  ]\n}",
+    ];
+    for (idx, content) in cases.into_iter().enumerate() {
+        let content = content.to_string();
+        let server = MockServer::start(move |_| {
+            let body = json!({"choices": [{"message": {"content": content}}]});
+            (200, body.to_string())
+        });
+        let dirs = Dirs::new();
+        let b = Backend::open(dirs.data.clone(), None, Arc::new(Device(dirs.export.clone())))
+            .unwrap()
+            .with_openai_base(server.url.clone());
+        b.put_model(ModelIn { provider: Some("openai".into()), model: "gpt-6-luna".into() }).unwrap();
+        b.put_openai_key(KeyIn { key: "sk-proj-OpenAiWhitespace_123456".into() }).unwrap();
+        let out = read(&b, page_bytes(20 + idx as u8)).unwrap();
+        assert_eq!(out.boxes.len(), 1, "case {idx}");
+        assert!(!out.boxes[0].ko.is_empty(), "case {idx}");
+    }
+}
+
+#[test]
+fn concurrent_model_switches_never_pair_wrong_provider_key_with_endpoint() {
+    let gem_key = "AIzaSyGeminiOnlySecret_1234567890";
+    let oai_key = "sk-proj-OpenAiOnlySecret_0987654321";
+
+    let gem_server = MockServer::start(gemini_ok);
+    let oai_server = MockServer::start(openai_ok);
+    let dirs = Dirs::new();
+    let b = Arc::new(
+        Backend::open(dirs.data.clone(), Some(gem_server.url.clone()), Arc::new(Device(dirs.export.clone())))
+            .unwrap()
+            .with_openai_base(oai_server.url.clone()),
+    );
+    b.put_key(KeyIn { key: gem_key.into() }).unwrap();
+    b.put_openai_key(KeyIn { key: oai_key.into() }).unwrap();
+
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let switcher_b = b.clone();
+    let switcher_stop = stop.clone();
+    let switcher = std::thread::spawn(move || {
+        let mut use_openai = false;
+        while !switcher_stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let (provider, model) = if use_openai {
+                ("openai", "gpt-6-luna")
+            } else {
+                ("gemini", "gemini-3.1-flash-lite")
+            };
+            let _ = switcher_b.put_model(ModelIn { provider: Some(provider.into()), model: model.into() });
+            use_openai = !use_openai;
+        }
+    });
+
+    for tag in 40..70u8 {
+        let _ = read(&b, page_bytes(tag));
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    switcher.join().unwrap();
+
+    let gem_reqs = gem_server.take_requests();
+    let oai_reqs = oai_server.take_requests();
+    assert!(!gem_reqs.is_empty() || !oai_reqs.is_empty());
+    for req in gem_reqs {
+        assert_eq!(req.headers.get("x-goog-api-key").map(String::as_str), Some(gem_key));
+        assert!(!req.headers.values().any(|v| v.contains(oai_key)));
+    }
+    for req in oai_reqs {
+        assert_eq!(req.headers.get("authorization").map(String::as_str), Some(format!("Bearer {oai_key}").as_str()));
+        assert!(!req.headers.values().any(|v| v.contains(gem_key)));
+    }
+}
+
+#[test]
 fn invalid_provider_model_pairs_fail_with_bad_model() {
     let dirs = Dirs::new();
     let b = Backend::open(dirs.data.clone(), None, Arc::new(Device(dirs.export.clone()))).unwrap();

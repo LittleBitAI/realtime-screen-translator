@@ -75,7 +75,7 @@ impl Backend {
     /// The Korean shapes of one page picture: saved ones when this picture
     /// was read before in this language, otherwise one provider request.
     pub fn read_page(&self, req: PageIn) -> ApiResult<PageOut> {
-        active_key(&self.lock())?;
+        active_model_and_key(&self.lock())?;
         self.read_picture(ReaderSource::Site(&req), || match &req.image {
             Some(b) if !b.is_empty() => Ok(b.clone()),
             _ => fetch(&req.src, &req.page_url),
@@ -174,14 +174,17 @@ impl Backend {
             return Ok(PageOut { width: w, height: h, saved: true, boxes, lettering_px, save_error });
         }
 
-        let model = self.lock().model.clone();
-        let items = match self.pages.unsaved(&page_key) {
+        let (model, items) = match self.pages.unsaved(&page_key) {
             // Read before, but not kept: only the saving is tried again.
-            Some(items) => items,
+            Some(items) => (self.lock().model.clone(), items),
             None => {
-                let key = active_key(&self.lock())?;
+                // Snapshot model and key together under one lock so a
+                // concurrent model switch can never pair one provider's
+                // endpoint with the other provider's key.
+                let (model, key) = active_model_and_key(&self.lock())?;
                 let context = self.context(source, &lang)?;
-                self.ask_page(bytes, mime, &lang, &context, &model, &key)?
+                let items = self.ask_page(bytes, mime, &lang, &context, &model, &key)?;
+                (model, items)
             }
         };
         let (boxes, lettering_px) = laid_out(&items, &page, &lang);
@@ -342,12 +345,13 @@ impl Backend {
 
 }
 
-fn active_key(st: &State) -> ApiResult<String> {
+fn active_model_and_key(st: &State) -> ApiResult<(String, String)> {
     let provider = gemini::provider_for_model(&st.model).ok_or(ApiError("bad_model"))?;
-    match provider {
-        gemini::Provider::Gemini => st.key.clone().ok_or(ApiError("key_missing")),
-        gemini::Provider::OpenAi => st.openai_key.clone().ok_or(ApiError("key_missing")),
-    }
+    let key = match provider {
+        gemini::Provider::Gemini => st.key.clone().ok_or(ApiError("key_missing"))?,
+        gemini::Provider::OpenAi => st.openai_key.clone().ok_or(ApiError("key_missing"))?,
+    };
+    Ok((st.model.clone(), key))
 }
 
 fn page_gemini_error(error: GeminiError, base: &str) -> ApiError {

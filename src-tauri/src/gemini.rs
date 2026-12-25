@@ -302,7 +302,7 @@ pub fn read_page_openai(
         200 => {
             let v: Value = serde_json::from_str(&text).map_err(|_| GeminiError::Unreadable)?;
             let content = v["choices"][0]["message"]["content"].as_str().ok_or(GeminiError::Unreadable)?;
-            parse_page(content).ok_or(GeminiError::Unreadable)
+            parse_page_json(content).ok_or(GeminiError::Unreadable)
         }
         401 | 403 => Err(GeminiError::KeyInvalid),
         _ => {
@@ -406,6 +406,14 @@ fn frac_box(v: &Value) -> Option<[f64; 4]> {
     (b[2] > b[0] && b[3] > b[1]).then_some(b)
 }
 
+/// A standalone JSON `{"items": [...]}` response (no Gemini model-turn prefill),
+/// accepting arbitrary JSON whitespace and indentation.
+pub fn parse_page_json(json_str: &str) -> Option<Vec<PageItem>> {
+    let v: Value = serde_json::from_str(json_str).ok()?;
+    let items = v["items"].as_array().filter(|a| a.iter().all(Value::is_object))?;
+    parse_page_items(items)
+}
+
 /// Prefill + continuation must read as JSON `{"items": [...]}`, every item
 /// with a usable text box and translation; otherwise the answer is
 /// unreadable and nothing of it is kept.
@@ -417,10 +425,13 @@ pub fn parse_page(full: &str) -> Option<Vec<PageItem>> {
         Ok(v) => Some(v["items"].as_array()?).filter(|a| a.iter().all(Value::is_object))?.clone(),
         Err(_) => salvage(&full)?,
     };
-    // Every balloon or none: one without its Korean or its text box (left
-    // out, blank, or not four numbers) fails the answer, as an unreadable
-    // one does, so the page is not kept with that balloon's lettering
-    // showing.
+    parse_page_items(&items)
+}
+
+/// Every balloon or none: one without its Korean or its text box (left out,
+/// blank, or not four numbers) fails the answer, as an unreadable one does,
+/// so the page is not kept with that balloon's lettering showing.
+fn parse_page_items(items: &[Value]) -> Option<Vec<PageItem>> {
     items
         .iter()
         .map(|it| {
@@ -554,6 +565,33 @@ mod tests {
             endpoint_url("http://127.0.0.1:9999/", "gemini-3.1-flash-lite", "AQ.LocalMock.Key123456"),
             "http://127.0.0.1:9999/v1/publishers/google/models/gemini-3.1-flash-lite:generateContent"
         );
+    }
+
+    #[test]
+    fn parse_page_json_accepts_compact_spaced_and_indented_json_without_prefill() {
+        let valid = [
+            r#"{"items":[{"box_2d":[100,200,300,400],"balloon_2d":null,"speaker":"A","src":"HI","ko":"안녕"}]}"#,
+            r#"{"items": [{"box_2d": [100, 200, 300, 400], "balloon_2d": null, "speaker": "A", "src": "HI", "ko": "안녕"}]}"#,
+            "{\n  \"items\": [\n    {\n      \"box_2d\": [100, 200, 300, 400],\n      \"balloon_2d\": null,\n      \"speaker\": \"A\",\n      \"src\": \"HI\",\n      \"ko\": \"안녕\"\n    }\n  ]\n}",
+        ];
+        for body in valid {
+            assert_eq!(
+                parse_page_json(body),
+                Some(vec![PageItem { text: [0.1, 0.2, 0.3, 0.4], balloon: None, speaker: "A".into(), src: "HI".into(), ko: "안녕".into() }]),
+                "{body}"
+            );
+        }
+        assert_eq!(parse_page_json(r#"{ "items": [] }"#), Some(vec![]));
+        for bad in [
+            r#"]}"#,
+            r#"{"items": [null]}"#,
+            r#"{"items": [{"box_2d": [100, 200, 300, 400], "src": "HI", "ko": ""}]}"#,
+            r#"{"items": [{"src": "HI", "ko": "안녕"}]}"#,
+            r#"{"items": [{"box_2d": [100, 200, 300, 400], "src": "HI", "ko": "안녕"#,
+            "cannot comply",
+        ] {
+            assert_eq!(parse_page_json(bad), None, "{bad}");
+        }
     }
 
     #[test]
