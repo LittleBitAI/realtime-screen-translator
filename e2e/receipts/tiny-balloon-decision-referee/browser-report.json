@@ -1,0 +1,146 @@
+{
+  "sourceCommit": "e6b4968cdcd7d52c9ea089dbb68bf9e9e03eec0d",
+  "viewport": {
+    "width": 360,
+    "height": 480
+  },
+  "browser": "Chrome headless",
+  "screenshots": {
+    "before.png": "ed3fee952d7d6dbd56b7b65127ce496c71fea8d0f3f47a0a33de08873f6d4798",
+    "after.png": "3e8310419dd84f97bcc9bf34037baefd919ff1235b2b79edb16ae7181a323826"
+  },
+  "before": [
+    {
+      "idx": 0,
+      "text": "잠깐만 기다려 봐! 지금 당장",
+      "flow": true,
+      "fontSize": 9.6,
+      "scale": 1,
+      "effectivePx": 9.6,
+      "lineHeight": "11.52px",
+      "letterSpacing": "normal",
+      "insideBox": true,
+      "linesInsideBox": true
+    },
+    {
+      "idx": 1,
+      "text": "이건 함정이야! 절대 뒤돌아보",
+      "flow": true,
+      "fontSize": 9.6,
+      "scale": 1,
+      "effectivePx": 9.6,
+      "lineHeight": "11.52px",
+      "letterSpacing": "normal",
+      "insideBox": true,
+      "linesInsideBox": true
+    },
+    {
+      "idx": 2,
+      "text": "우리가 처음 만났던 그날부터 ",
+      "flow": true,
+      "fontSize": 10.8,
+      "scale": 1,
+      "effectivePx": 10.8,
+      "lineHeight": "12.96px",
+      "letterSpacing": "normal",
+      "insideBox": true,
+      "linesInsideBox": true
+    },
+    {
+      "idx": 3,
+      "text": "응!",
+      "flow": false,
+      "fontSize": 15.6,
+      "scale": 1,
+      "effectivePx": 15.6,
+      "lineHeight": "18.72px",
+      "letterSpacing": "normal",
+      "insideBox": true,
+      "linesInsideBox": true
+    }
+  ],
+  "after": [
+    {
+      "idx": 0,
+      "text": "잠깐만 기다려 봐! 지금 당장",
+      "flow": true,
+      "fontSize": 12.14,
+      "scale": 1,
+      "effectivePx": 12.14,
+      "lineHeight": "14.5728px",
+      "letterSpacing": "normal",
+      "insideBox": true,
+      "linesInsideBox": true
+    },
+    {
+      "idx": 1,
+      "text": "이건 함정이야!",
+      "flow": false,
+      "fontSize": 12.19,
+      "scale": 1,
+      "effectivePx": 12.19,
+      "lineHeight": "14.6258px",
+      "letterSpacing": "normal",
+      "insideBox": true,
+      "linesInsideBox": true
+    },
+    {
+      "idx": 2,
+      "text": "절대 뒤돌아보지 말고 지금 당",
+      "flow": false,
+      "fontSize": 11.4,
+      "scale": 1,
+      "effectivePx": 11.4,
+      "lineHeight": "13.68px",
+      "letterSpacing": "normal",
+      "insideBox": true,
+      "linesInsideBox": true
+    },
+    {
+      "idx": 3,
+      "text": "우리가 처음 만났던 그날부터 ",
+      "flow": true,
+      "fontSize": 15.6,
+      "scale": 1,
+      "effectivePx": 15.6,
+      "lineHeight": "18.72px",
+      "letterSpacing": "normal",
+      "insideBox": true,
+      "linesInsideBox": true
+    },
+    {
+      "idx": 4,
+      "text": "응!",
+      "flow": false,
+      "fontSize": 15.6,
+      "scale": 1,
+      "effectivePx": 15.6,
+      "lineHeight": "18.72px",
+      "letterSpacing": "normal",
+      "insideBox": true,
+      "linesInsideBox": true
+    }
+  ],
+  "checks": [
+    {
+      "id": "narrow_vertical_larger",
+      "pass": true
+    },
+    {
+      "id": "double_balloon_split_larger",
+      "pass": true
+    },
+    {
+      "id": "off_center_oval_larger",
+      "pass": true
+    },
+    {
+      "id": "normal_balloon_preserved",
+      "pass": true
+    },
+    {
+      "id": "all_inside_box",
+      "pass": true
+    }
+  ]
+}

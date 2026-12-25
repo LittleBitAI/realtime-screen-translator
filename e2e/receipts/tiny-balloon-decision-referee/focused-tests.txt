@@ -1,0 +1,35 @@
+﻿Source: e6b4968cdcd7d52c9ea089dbb68bf9e9e03eec0d
+
+$ cargo test -p realtime-screen-translator --lib gemini::tests
+     Running unittests src\lib.rs (target\debug\deps\realtime_screen_translator-843755c7342a649c.exe)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 74 filtered out; finished in 0.12s
+
+$ cargo test -p realtime-screen-translator --lib balloon::tests
+     Running unittests src\lib.rs (target\debug\deps\realtime_screen_translator-843755c7342a649c.exe)
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 63 filtered out; finished in 1.24s
+
+$ cargo test -p realtime-screen-translator --lib layout::tests
+     Running unittests src\lib.rs (target\debug\deps\realtime_screen_translator-843755c7342a649c.exe)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 81 filtered out; finished in 0.01s
+
+$ cargo test -p realtime-screen-translator --lib decision::tests
+     Running unittests src\lib.rs (target\debug\deps\realtime_screen_translator-843755c7342a649c.exe)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 84 filtered out; finished in 4.14s
+
+$ cargo test -p realtime-screen-translator --lib reader::tests
+     Running unittests src\lib.rs (target\debug\deps\realtime_screen_translator-843755c7342a649c.exe)
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 63 filtered out; finished in 6.54s
+
+$ cargo test -p realtime-screen-translator --test reader_edges
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.36s
+
+$ cargo test -p realtime-screen-translator --test multi_provider_edges
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.53s
+
+$ cargo test -p realtime-screen-translator --test decision_referee_edges
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.96s
+
+$ corepack pnpm test src/lib/reader.test.js
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m26 passed[39m[22m[90m (26)[39m
+[2m   Duration [22m 10.17s[2m (environment 70%, tests 29%)[22m
