@@ -1,0 +1,42 @@
+Source: 87a37e099938db6e195e656effaf21ad8a950a33
+Environment: windows x64, CARGO_BUILD_JOBS=1
+
+$ cargo build --bin web-host --bin contract-host
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 24s
+
+$ cargo test --lib gemini::tests
+running 11 tests
+test gemini::tests::a_page_answer_is_read_into_its_balloons ... ok
+test gemini::tests::a_whole_answer_with_a_broken_item_is_read_item_by_item ... ok
+test gemini::tests::an_answer_with_a_balloon_missing_its_korean_or_box_is_unreadable ... ok
+test gemini::tests::an_answer_with_an_item_no_repair_reads_is_unreadable ... ok
+test gemini::tests::an_answer_with_anything_but_balloons_between_them_is_unreadable ... ok
+test gemini::tests::endpoint_url_routes_aiza_and_aq_keys ... ok
+test gemini::tests::parse_page_json_accepts_compact_spaced_and_indented_json_without_prefill ... ok
+test gemini::tests::prefill_continuation_parses_and_refusal_does_not ... ok
+test gemini::tests::provider_model_validation_matches_requested_pool ... ok
+test gemini::tests::the_prompt_asks_for_dialogue_lettered_on_the_art ... ok
+test gemini::tests::the_prompt_carries_the_chapter_so_far ... ok
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 72 filtered out; finished in 0.00s
+
+$ cargo test --test android_plugin_edges --test multi_provider_edges --test reader_edges --test web_host_files
+android_plugin_edges: test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+multi_provider_edges: test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.59s
+reader_edges: test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.18s
+web_host_files: test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.27s
+
+$ cargo test --test contract -- test_no_login_command_exists test_key_is_stored_encrypted_and_stays_on_device test_wrong_key_raises_notice test_start_without_key_is_refused
+contract: test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 33 filtered out; finished in 9.68s
+
+Reused frontend checks (src/ unchanged between f4c7f46 and 87a37e0):
+$ corepack pnpm vitest run src/lib/api.test.js src/lib/text.test.js src/screens/screens.test.js
+Test Files  3 passed (3)
+Tests  32 passed (32)
+
+Reused build output refreshed at 87a37e0 before Android build:
+$ corepack pnpm build
+dist/index.html                  0.56 kB | gzip:  0.37 kB
+dist/chapter.html                0.67 kB | gzip:  0.41 kB
+dist/assets/index-BGY5LIim.css  19.84 kB | gzip:  4.96 kB
+dist/assets/index-CP2NDYWp.js   84.68 kB | gzip: 29.64 kB
+built in 580ms

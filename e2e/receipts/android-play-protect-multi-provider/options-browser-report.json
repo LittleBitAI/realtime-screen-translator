@@ -1,0 +1,176 @@
+{
+  "sourceCommit": "87a37e099938db6e195e656effaf21ad8a950a33",
+  "environment": {
+    "platform": "windows",
+    "architecture": "AMD64",
+    "browser": "chromium",
+    "browserVersion": "149.0.7827.55",
+    "python": "3.13.9"
+  },
+  "build": {
+    "webHostSha256": "54e668ecef725351f15a1dfe205a474c5ea1682d603b78340447ac8e3067c95f",
+    "distIndexSha256": "76c444d637950ef7b2690d1cb449dd6c95b744bc1740c280b8a1972e3aaf4243"
+  },
+  "viewports": {
+    "desktop": {
+      "overflowX": false,
+      "scrollWidth": 1280,
+      "innerWidth": 1280,
+      "minTouchTarget": 48,
+      "gridColumns": 2
+    },
+    "phone": {
+      "overflowX": false,
+      "scrollWidth": 360,
+      "innerWidth": 360,
+      "minTouchTarget": 48,
+      "gridColumns": 1
+    }
+  },
+  "screenshots": {
+    "options-desktop.png": "1729bbe256be5d8c7ebc002bd7b4fd63742544d78a0a719d05df87d5cb67f4e2",
+    "options-phone.png": "e737153d46427db41c4a8ac862def21a82624e31d6e5faf02d4bb27ca88359d4"
+  },
+  "checks": [
+    {
+      "name": "initial_status",
+      "expected": {
+        "key_set": false,
+        "openai_key_set": false,
+        "model": "gemini-3.1-flash-lite",
+        "provider": "gemini"
+      },
+      "observed": {
+        "key_set": false,
+        "openai_key_set": false,
+        "model": "gemini-3.1-flash-lite",
+        "provider": "gemini"
+      },
+      "pass": true
+    },
+    {
+      "name": "desktop_layout",
+      "expected": {
+        "overflowX": false,
+        "minTouchTargetAtLeast48": true,
+        "gridColumns": 2
+      },
+      "observed": {
+        "overflowX": false,
+        "minTouchTargetAtLeast48": true,
+        "gridColumns": 2
+      },
+      "pass": true
+    },
+    {
+      "name": "gemini_aiza_saved_and_masked",
+      "expected": {
+        "inputCleared": true,
+        "keySet": true,
+        "tail": "abcd"
+      },
+      "observed": {
+        "inputCleared": true,
+        "keySet": true,
+        "tail": "abcd"
+      },
+      "pass": true
+    },
+    {
+      "name": "gemini_aq_replaced_and_masked",
+      "expected": {
+        "inputCleared": true,
+        "keySet": true,
+        "tail": "wxyz"
+      },
+      "observed": {
+        "inputCleared": true,
+        "keySet": true,
+        "tail": "wxyz"
+      },
+      "pass": true
+    },
+    {
+      "name": "reload_persists_gemini_3_5_and_aq_key",
+      "expected": {
+        "model": "gemini-3.5-flash-lite",
+        "provider": "gemini",
+        "tail": "wxyz"
+      },
+      "observed": {
+        "model": "gemini-3.5-flash-lite",
+        "provider": "gemini",
+        "tail": "wxyz"
+      },
+      "pass": true
+    },
+    {
+      "name": "reload_persists_openai_key_and_gpt_6_luna_without_breaking_gemini",
+      "expected": {
+        "model": "gpt-6-luna",
+        "provider": "openai",
+        "geminiTail": "wxyz",
+        "openaiTail": "qwer",
+        "inputCleared": true
+      },
+      "observed": {
+        "model": "gpt-6-luna",
+        "provider": "openai",
+        "geminiTail": "wxyz",
+        "openaiTail": "qwer",
+        "inputCleared": true
+      },
+      "pass": true
+    },
+    {
+      "name": "phone_layout",
+      "expected": {
+        "overflowX": false,
+        "minTouchTargetAtLeast48": true,
+        "gridColumns": 1
+      },
+      "observed": {
+        "overflowX": false,
+        "minTouchTargetAtLeast48": true,
+        "gridColumns": 1
+      },
+      "pass": true
+    },
+    {
+      "name": "delete_openai_preserves_gemini",
+      "expected": {
+        "keySet": true,
+        "keyTail": "wxyz",
+        "openaiKeySet": false
+      },
+      "observed": {
+        "keySet": true,
+        "keyTail": "wxyz",
+        "openaiKeySet": false
+      },
+      "pass": true
+    },
+    {
+      "name": "delete_gemini_and_reset_model",
+      "expected": {
+        "model": "gemini-3.1-flash-lite",
+        "keySet": false,
+        "openaiKeySet": false,
+        "geminiRequests": 0
+      },
+      "observed": {
+        "model": "gemini-3.1-flash-lite",
+        "keySet": false,
+        "openaiKeySet": false,
+        "geminiRequests": 0
+      },
+      "pass": true
+    },
+    {
+      "name": "console_and_page_errors",
+      "expected": [],
+      "observed": [],
+      "pass": true
+    }
+  ]
+}
