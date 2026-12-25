@@ -1,0 +1,79 @@
+{
+  "sourceCommit": "e6b4968cdcd7d52c9ea089dbb68bf9e9e03eec0d",
+  "mode": "isolated_loopback_http",
+  "suites": [
+    "decision_referee_edges",
+    "reader_edges",
+    "multi_provider_edges"
+  ],
+  "assertions": [
+    {
+      "id": "normal_page_zero_decision_calls",
+      "provider": "gemini",
+      "test": "decision_referee_edges::normal_page_makes_zero_decision_calls_and_cache_makes_zero_network_calls",
+      "pass": true
+    },
+    {
+      "id": "cached_reread_zero_network_calls",
+      "provider": "gemini",
+      "test": "decision_referee_edges::normal_page_makes_zero_decision_calls_and_cache_makes_zero_network_calls",
+      "pass": true
+    },
+    {
+      "id": "gemini_bad_tight_box_preserves_curved_outline",
+      "provider": "gemini",
+      "endpoint": "/v1beta/decisions",
+      "model": "gemini-decision-2",
+      "test": "decision_referee_edges::decision_diagnoses_recover_box_split_verbosity_drop_and_preserve_small_text",
+      "pass": true
+    },
+    {
+      "id": "gemini_merged_balloons_vertical_split_inside_outline",
+      "provider": "gemini",
+      "endpoint": "/v1beta/decisions",
+      "model": "gemini-decision-2",
+      "test": "decision_referee_edges::decision_diagnoses_recover_box_split_verbosity_drop_and_preserve_small_text",
+      "pass": true
+    },
+    {
+      "id": "gemini_translation_too_verbose_single_batched_retranslate",
+      "provider": "gemini",
+      "endpoint": "/v1beta/models/{model}:generateContent",
+      "test": "decision_referee_edges::decision_diagnoses_recover_box_split_verbosity_drop_and_preserve_small_text",
+      "pass": true
+    },
+    {
+      "id": "gemini_not_dialogue_drops_and_persists_skip",
+      "provider": "gemini",
+      "endpoint": "/v1beta/decisions",
+      "test": "decision_referee_edges::referee_recoveries_persist_across_context_layout_recompute_and_save_retries",
+      "pass": true
+    },
+    {
+      "id": "openai_decisions_and_spaced_concise_json",
+      "provider": "openai",
+      "endpoint": "/v1/decisions",
+      "model": "gpt-6-luna",
+      "test": "decision_referee_edges::decision_diagnoses_recover_box_split_verbosity_drop_and_preserve_small_text",
+      "pass": true
+    },
+    {
+      "id": "decision_http_503_fails_open",
+      "provider": "gemini",
+      "test": "decision_referee_edges::decision_errors_fail_open_to_deterministic_layout",
+      "pass": true
+    },
+    {
+      "id": "failed_save_retry_preserves_refereed_boxes",
+      "provider": "gemini",
+      "test": "decision_referee_edges::referee_recoveries_persist_across_context_layout_recompute_and_save_retries",
+      "pass": true
+    },
+    {
+      "id": "hosted_conflict_preserves_guest_and_updates_single_part",
+      "provider": "gemini",
+      "test": "decision_referee_edges::hosted_conflict_referee_preserves_guest_dialogue_and_updates_single_part",
+      "pass": true
+    }
+  ]
+}

@@ -146,6 +146,17 @@ impl Client<'_> {
         self.generate(vec![json!({"text": text})], TRANSLATE_PREFILL, "ko", lines.len(), may_send)
     }
 
+    /// Batched concise Korean re-translation for balloons flagged as too
+    /// verbose for their bubble outline, with explicit Hangul char budgets.
+    pub fn retranslate_concise(
+        &self,
+        items: &[(String, String, usize)],
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<Vec<String>, GeminiError> {
+        let text = concise_prompt(items);
+        self.generate(vec![json!({"text": text})], TRANSLATE_PREFILL, "ko", items.len(), may_send)
+    }
+
     /// The dialogue balloons of one manga page (`mime` picture bytes) whose
     /// text is in `lang` (`ja` or `en`), each with its speaker and Korean, in
     /// reading order. Sound effects and text drawn into the art are left out.
@@ -316,6 +327,92 @@ pub fn read_page_openai(
     }
 }
 
+/// Prompt for one batched concise re-translation pass with an explicit
+/// Hangul character budget per flagged balloon.
+pub fn concise_prompt(items: &[(String, String, usize)]) -> String {
+    let entries: Vec<Value> = items
+        .iter()
+        .map(|(src, ko, budget)| json!({"src": src, "ko": ko, "max_hangul_chars": budget}))
+        .collect();
+    format!(
+        "Shorten each Korean manga translation so it fits tightly inside its speech balloon while keeping \
+         the exact meaning, speaker tone (banmal/jondaetmal), and emotion. Stay within each entry's \
+         max_hangul_chars budget (counting non-space characters) whenever possible. Answer only with JSON \
+         {{\"ko\": [...]}} holding exactly {} strings in the same order.\n{}",
+        items.len(),
+        serde_json::to_string(&entries).unwrap_or_default()
+    )
+}
+
+/// Batched concise re-translation via OpenAI Chat Completions with strict
+/// JSON schema output.
+pub fn retranslate_concise_openai(
+    agent: &ureq::Agent,
+    base: &str,
+    model: &str,
+    key: &str,
+    items: &[(String, String, usize)],
+    may_send: &dyn Fn() -> bool,
+) -> Result<Vec<String>, GeminiError> {
+    let url = format!("{}/v1/chat/completions", base.trim_end_matches('/'));
+    let body = json!({
+        "model": model,
+        "messages": [
+            {"role": "user", "content": concise_prompt(items)}
+        ],
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "concise_ko_lines",
+                "strict": true,
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "ko": {
+                            "type": "array",
+                            "items": {"type": "string"}
+                        }
+                    },
+                    "required": ["ko"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "temperature": 0.2,
+        "max_completion_tokens": 2048
+    });
+    if !may_send() {
+        return Err(GeminiError::Cancelled);
+    }
+    let resp = agent
+        .post(&url)
+        .header("Authorization", format!("Bearer {key}"))
+        .header("content-type", "application/json")
+        .send(body.to_string());
+    let mut resp = match resp {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("openai concise retranslation failed: {e}");
+            return Err(GeminiError::Unreachable);
+        }
+    };
+    let status = resp.status().as_u16();
+    let text = resp.body_mut().read_to_string().unwrap_or_default();
+    match status {
+        200 => {
+            let v: Value = serde_json::from_str(&text).map_err(|_| GeminiError::Unreadable)?;
+            let content = v["choices"][0]["message"]["content"].as_str().ok_or(GeminiError::Unreadable)?;
+            parse_json_strings(content, "ko", items.len()).ok_or(GeminiError::Unreadable)
+        }
+        401 | 403 => Err(GeminiError::KeyInvalid),
+        _ => Err(match status {
+            429 => GeminiError::Quota,
+            500..=599 => GeminiError::Busy,
+            _ => GeminiError::Refused(status),
+        }),
+    }
+}
+
 /// Earlier lines given to the model, at most: a chapter so far (about 8 a
 /// page), so names, speech levels and forms of address set pages back are
 /// kept (ch256 p12, Rin's 아버지 from p7); a few thousand tokens.
@@ -394,6 +491,11 @@ pub struct PageItem {
     pub speaker: String,
     pub src: String,
     pub ko: String,
+    /// Persisted Decision referee verdict (`"not_dialogue"`, `"bad_tight_box"`,
+    /// `"merged_balloons"`) so layout recomputation replays it locally with 0
+    /// API calls and non-dialogue is excluded from chapter context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referee: Option<String>,
 }
 
 /// A `[ymin, xmin, ymax, xmax]` box on the 0-1000 scale as fractions, if it is one.
@@ -440,7 +542,7 @@ fn parse_page_items(items: &[Value]) -> Option<Vec<PageItem>> {
                 return None;
             }
             let field = |k: &str| it[k].as_str().unwrap_or("").trim().to_string();
-            Some(PageItem { text: frac_box(&it["box_2d"])?, balloon: frac_box(&it["balloon_2d"]), speaker: field("speaker"), src: field("src"), ko })
+            Some(PageItem { text: frac_box(&it["box_2d"])?, balloon: frac_box(&it["balloon_2d"]), speaker: field("speaker"), src: field("src"), ko, referee: None })
         })
         .collect()
 }
@@ -538,6 +640,18 @@ fn bare_key(s: &str) -> Option<(usize, usize)> {
     None
 }
 
+/// Standalone JSON `{key: [n strings]}` parser accepting arbitrary whitespace
+/// and indentation (used for OpenAI structured JSON output, which has no prefill).
+pub fn parse_json_strings(json_str: &str, key: &str, n: usize) -> Option<Vec<String>> {
+    let v: Value = serde_json::from_str(json_str).ok()?;
+    let list: Vec<String> = v[key]
+        .as_array()?
+        .iter()
+        .map(|s| s.as_str().map(|s| s.trim().to_string()))
+        .collect::<Option<_>>()?;
+    (list.len() == n).then_some(list)
+}
+
 /// Prefill + continuation must read as JSON `{key: [n strings]}`.
 pub fn parse(prefill: &str, continuation: &str, key: &str, n: usize) -> Option<Vec<String>> {
     let full = with_prefill(prefill, continuation);
@@ -577,7 +691,7 @@ mod tests {
         for body in valid {
             assert_eq!(
                 parse_page_json(body),
-                Some(vec![PageItem { text: [0.1, 0.2, 0.3, 0.4], balloon: None, speaker: "A".into(), src: "HI".into(), ko: "안녕".into() }]),
+                Some(vec![PageItem { text: [0.1, 0.2, 0.3, 0.4], balloon: None, speaker: "A".into(), src: "HI".into(), ko: "안녕".into(), referee: None }]),
                 "{body}"
             );
         }
@@ -592,6 +706,21 @@ mod tests {
         ] {
             assert_eq!(parse_page_json(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn parse_json_strings_accepts_spaced_and_indented_openai_json() {
+        for body in [
+            r#"{"ko":["짧게"]}"#,
+            r#"{"ko": ["짧게", "멈춰!"]}"#.trim_end(),
+            "{\n  \"ko\": [\n    \"짧게\"\n  ]\n}",
+        ] {
+            let expected_len = if body.contains("멈춰") { 2 } else { 1 };
+            assert_eq!(parse_json_strings(body, "ko", expected_len).map(|v| v.len()), Some(expected_len), "{body}");
+        }
+        assert_eq!(parse_json_strings(r#"{"ko": ["짧게"]}"#, "ko", 2), None);
+        assert_eq!(parse_json_strings(r#"{"ko": [123]}"#, "ko", 1), None);
+        assert_eq!(parse_json_strings("not json", "ko", 1), None);
     }
 
     #[test]
@@ -610,7 +739,7 @@ mod tests {
     /// "아버지" from p7), the newest kept when there are more.
     #[test]
     fn the_prompt_carries_the_chapter_so_far() {
-        let line = |n: usize| PageItem { text: [0.0; 4], balloon: None, speaker: "Rin".into(), src: format!("LINE {n}"), ko: format!("줄 {n}") };
+        let line = |n: usize| PageItem { text: [0.0; 4], balloon: None, speaker: "Rin".into(), src: format!("LINE {n}"), ko: format!("줄 {n}"), referee: None };
         let context: Vec<PageItem> = (0..CONTEXT_LINES + 5).map(line).collect();
         let prompt = page_prompt("en", &context);
         assert!(prompt.contains("\nRin: LINE 5 => 줄 5") && prompt.contains(&format!("LINE {}", CONTEXT_LINES + 4)));
@@ -645,7 +774,7 @@ mod tests {
     #[test]
     fn a_page_answer_is_read_into_its_balloons() {
         let page = parse_page("{\"box_2d\":[100,200,300,400],\"balloon_2d\":[50,150,350,450],\"speaker\":\"Rentaro\",\"src\":\"HI\",\"ko\":\"안녕\"}]}").unwrap();
-        assert_eq!(page, vec![PageItem { text: [0.1, 0.2, 0.3, 0.4], balloon: Some([0.05, 0.15, 0.35, 0.45]), speaker: "Rentaro".into(), src: "HI".into(), ko: "안녕".into() }]);
+        assert_eq!(page, vec![PageItem { text: [0.1, 0.2, 0.3, 0.4], balloon: Some([0.05, 0.15, 0.35, 0.45]), speaker: "Rentaro".into(), src: "HI".into(), ko: "안녕".into(), referee: None }]);
         assert_eq!(parse_page("]}"), Some(vec![]));
         assert_eq!(parse_page("죄송합니다"), None);
         assert_eq!(parse(TRANSLATE_PREFILL, "안녕\"]}

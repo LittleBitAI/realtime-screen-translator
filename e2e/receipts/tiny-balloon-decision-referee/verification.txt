@@ -1,0 +1,28 @@
+Verification receipt for tiny balloon text fix and selective multimodal Decision referee.
+
+Tested source commit: e6b4968cdcd7d52c9ea089dbb68bf9e9e03eec0d
+Environment: Windows 11, Node v24.18.0, Cargo/Rust stable, Chrome headless (360x480 stage).
+
+Offline checks (focused-tests.txt):
+- cargo test -p realtime-screen-translator --lib gemini::tests (12 passed)
+- cargo test -p realtime-screen-translator --lib balloon::tests (23 passed)
+- cargo test -p realtime-screen-translator --lib layout::tests (5 passed)
+- cargo test -p realtime-screen-translator --lib decision::tests (2 passed)
+- cargo test -p realtime-screen-translator --lib reader::tests (23 passed)
+- cargo test -p realtime-screen-translator --test reader_edges (12 passed)
+- cargo test -p realtime-screen-translator --test multi_provider_edges (6 passed)
+- cargo test -p realtime-screen-translator --test decision_referee_edges (6 passed)
+- corepack pnpm test src/lib/reader.test.js (26 passed)
+
+Isolated API verification (api-report.json):
+- Loopback HTTP mock servers verified Gemini (/v1beta/decisions, gemini-decision-2) and OpenAI (/v1/decisions, gpt-6-luna) payloads, spaced/indented OpenAI concise JSON parsing, single batched concise re-translation, persistence across chapter context / layout recompute / failed-save retries, hosted_conflict guest preservation and single-part updates, curved outline containment, and HTTP 503 fail-open.
+
+Browser visual verification (verify-balloons.mjs, browser-report.json, before.png, after.png):
+- Narrow vertical Japanese balloon: 9.6 px -> 12.14 px (+26.5%, flow=true, linesInsideBox=true).
+- Touching double-balloons: 9.6 px merged -> 12.19 px / 11.4 px split (+27% / +19%, linesInsideBox=true).
+- Off-center oval balloon: 10.8 px -> 15.6 px (+44.4%, flow=true, linesInsideBox=true).
+- Normal greeting balloon: 15.6 px -> 15.6 px (unchanged, linesInsideBox=true).
+
+Limits:
+- Browser verification ran in headless Chrome with synthetic balloon fixtures comparing origin/main reader.js against the repaired tree; live Tauri / Galaxy S21 device testing is not available in this session.
+- Full repository gate (gate_cmd) is owned by server verification.

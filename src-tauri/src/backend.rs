@@ -301,6 +301,7 @@ pub struct Backend {
     data_dir: PathBuf,
     gemini_base: String,
     openai_base: String,
+    decision_base: Option<String>,
     // P12: the page keys being read now, and answers not yet kept.
     pages: reader::Pages,
 }
@@ -436,6 +437,7 @@ impl Backend {
             .collect();
         let state = State { db, key, openai_key, model, known, session: None, generation: 0, gemini_requests: 0, notice: None };
         let openai_base = std::env::var("RST_OPENAI_BASE_URL").unwrap_or_else(|_| gemini::OPENAI_BASE.to_string());
+        let decision_base = std::env::var("RST_DECISION_BASE_URL").ok().filter(|s| !s.trim().is_empty());
         Ok(Backend {
             state: Arc::new(Mutex::new(state)),
             lifecycle: Mutex::new(()),
@@ -443,12 +445,18 @@ impl Backend {
             data_dir,
             gemini_base: gemini_base.unwrap_or_else(|| gemini::DEFAULT_BASE.to_string()),
             openai_base,
+            decision_base,
             pages: reader::Pages::default(),
         })
     }
 
     pub fn with_openai_base(mut self, base: String) -> Self {
         self.openai_base = base;
+        self
+    }
+
+    pub fn with_decision_base(mut self, base: String) -> Self {
+        self.decision_base = Some(base);
         self
     }
 

@@ -685,7 +685,16 @@ fn found(page: &Page, vertical: bool, hi: f64, edged: bool) -> Vec<Block> {
             continue;
         }
         sizes.sort_by(f64::total_cmp);
-        out.push(Block { bounds: b, letters: g.len(), glyph: sizes[sizes.len() / 2], in_balloon: false });
+        // Guard against furigana/punctuation outliers dragging the block's
+        // median down when full-size letters are present in the same block.
+        let main_floor = 0.55 * sizes[sizes.len() - 1];
+        let main: Vec<f64> = sizes.iter().copied().filter(|&s| s >= main_floor).collect();
+        let glyph = if !main.is_empty() && (main.len() * 2 >= sizes.len() || sizes.len() <= 5) {
+            main[main.len() / 2]
+        } else {
+            sizes[sizes.len() / 2]
+        };
+        out.push(Block { bounds: b, letters: g.len(), glyph, in_balloon: false });
     }
     // In page order, so which block takes a shared mark never depends on
     // the order the groups came out in.
@@ -1253,6 +1262,17 @@ const MATCH_LOOSE: f64 = 0.1;
 /// does not go to a pair of eyes whose whites look like a balloon).
 const MATCH_BARE: f64 = 0.3;
 
+/// Guard a single balloon's measured letter size against collapsing onto
+/// furigana or punctuation outliers when the page has a higher `usual` size.
+pub fn guard_glyph(measured: f64, usual: Option<f64>, block_letters: usize, expected_letters: usize) -> f64 {
+    match usual {
+        Some(u) if u > 0.0 && measured < 0.65 * u && (block_letters < WORD_LETTERS || block_letters * 2 < expected_letters) => {
+            measured.max(0.7 * u)
+        }
+        _ => measured,
+    }
+}
+
 /// The original letter size: the median height of the lettering's lines
 /// (their width, for vertical text), from where its strokes lie.
 pub fn glyph(strokes: &[(i64, i64)], vertical: bool) -> Option<f64> {
@@ -1273,9 +1293,9 @@ pub fn glyph(strokes: &[(i64, i64)], vertical: bool) -> Option<f64> {
             run = 0;
         }
     }
-    // Punctuation alone on a row (a comma, the dots of an ellipsis) is not a line.
+    // Punctuation or furigana runs narrower than half the tallest line are outliers.
     let tallest = *lines.iter().max()?;
-    let mut lines: Vec<i64> = lines.into_iter().filter(|&n| n * 3 >= tallest).collect();
+    let mut lines: Vec<i64> = lines.into_iter().filter(|&n| n * 2 >= tallest).collect();
     lines.sort_unstable();
     let mid = lines.len() / 2;
     Some(if lines.len() % 2 == 1 { lines[mid] as f64 } else { (lines[mid - 1] + lines[mid]) as f64 / 2.0 })
@@ -1351,29 +1371,31 @@ fn outline(steps: &[Step]) -> Vec<[i64; 2]> {
     out
 }
 
-/// The largest rectangle inside consecutive steps, centred on `at`: as far
-/// up as down from it and as far left as right, so the Korean sits where
-/// the original lettering sat.
+/// The largest rectangle inside consecutive steps containing `at`: uses the
+/// full horizontal span `[l, r)` and vertical span `[top, bottom)` available
+/// inside the cover so slightly off-center lettering does not collapse to a
+/// narrow half-width rectangle.
 fn largest_rect(steps: &[Step], at: (i64, i64)) -> Option<[i64; 4]> {
     let (cx, cy) = at;
     let mid = steps.iter().position(|s| cy >= s.top && cy < s.bottom)?;
     let mut best: Option<([i64; 4], i64)> = None;
     let (mut l, mut r) = (i64::MIN, i64::MAX);
-    // Grow one step at a time on whichever side keeps the rectangle centred.
+    // Expand one step at a time, tracking the common horizontal span while
+    // keeping `at` inside the candidate rectangle.
     let (mut up, mut down) = (mid, mid);
     loop {
         l = l.max(steps[up].l).max(steps[down].l);
         r = r.min(steps[up].r).min(steps[down].r);
-        let half_w = (cx - l).min(r - cx);
-        let half_h = (cy - steps[up].top).min(steps[down].bottom - cy);
-        if half_w <= 0 {
+        if cx < l || cx >= r {
             break;
         }
-        // A step starting at the centre row has no height above it yet: the
-        // rectangle grows on (a rounded cover is many one-row steps).
-        let area = half_w * half_h;
-        if half_h > 0 && best.is_none_or(|(_, a)| area > a) {
-            best = Some(([cx - half_w, cy - half_h, cx + half_w, cy + half_h], area));
+        let w = r - l;
+        let top = steps[up].top;
+        let bottom = steps[down].bottom;
+        let h = bottom - top;
+        let area = w * h;
+        if w > 0 && h > 0 && best.is_none_or(|(_, a)| area > a) {
+            best = Some(([l, top, r, bottom], area));
         }
         let can_up = up > 0 && steps[up - 1].bottom == steps[up].top;
         let can_down = down + 1 < steps.len() && steps[down + 1].top == steps[down].bottom;
