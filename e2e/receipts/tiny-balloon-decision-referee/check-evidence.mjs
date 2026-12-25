@@ -11,7 +11,7 @@ const pinned = {
   'api-report.json': 'c80b0ad9a00c079bca18da59d814acd56d995a7a8387347210e299803c37cd02',
   'before.png': 'ed3fee952d7d6dbd56b7b65127ce496c71fea8d0f3f47a0a33de08873f6d4798',
   'browser-report.json': '68de4cab1947358e2f2207a39e90e418d39661d281776cf0515003eb42f2a727',
-  'focused-tests.txt': '31033a4487455a8f1a12ed4411b057da20e0d0190782e2fff598547aff1e1251',
+  'focused-tests.txt': 'fab148f3b53c1d7d3d935769f69ed5561fc5566a1f56b4df96897dcb928d0e5f',
   'verification.txt': '660a81894ff70be8a430e96fefb5aa98ac7051d178130d0093f3dbebc6cebf17',
   'verify-balloons.mjs': '7cc1752d90ec56f090349a3a5e4805d2286152b7e479a6d700cd8c1bc3588d479',
 };
@@ -50,7 +50,7 @@ test('browser report verifies larger legible Korean text strictly inside balloon
 });
 
 test('focused offline test log records passing results for the tested commit', () => {
-  const log = read('focused-tests.txt').toString('utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  const log = read('focused-tests.txt').toString('utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\x1b\[[0-9;]*m/g, '');
   assert.ok(log.startsWith(`Source: ${testedSource}\n`));
   for (const pattern of [
     /gemini::tests[\s\S]*?test result: ok\. 12 passed; 0 failed/,
