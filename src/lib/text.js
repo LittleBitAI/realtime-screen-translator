@@ -61,6 +61,22 @@ export function exportError(code) {
   }
 }
 
+/** Supported translation models, pinned to the requested pool. */
+export const models = [
+  { id: 'gemini-3.1-flash-lite', provider: 'gemini', label: 'Gemini 3.1 Flash Lite', note: 'Google · 기본 모델' },
+  { id: 'gemini-3.5-flash-lite', provider: 'gemini', label: 'Gemini 3.5 Flash Lite', note: 'Google · 최신 경량 모델' },
+  { id: 'gpt-6-luna', provider: 'openai', label: 'GPT-6 Luna', note: 'OpenAI' },
+];
+
+export function modelError(code) {
+  switch (code) {
+    case 'bad_model':
+      return '지원하지 않는 모델입니다. 목록에서 다시 골라 주세요.';
+    default:
+      return reachError();
+  }
+}
+
 /** Why a key was not saved (P2 errors). */
 export function keyError(code) {
   switch (code) {

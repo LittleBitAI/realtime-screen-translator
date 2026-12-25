@@ -1,0 +1,5 @@
+package: name='ai.littlebit.realtime_screen_translator' versionCode='1000' versionName='0.1.0' platformBuildVersionName='17' platformBuildVersionCode='37' compileSdkVersion='37' compileSdkVersionCodename='17'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.WRITE_EXTERNAL_STORAGE' maxSdkVersion='28'
+uses-permission: name='android.permission.READ_EXTERNAL_STORAGE'
+uses-permission: name='ai.littlebit.realtime_screen_translator.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'

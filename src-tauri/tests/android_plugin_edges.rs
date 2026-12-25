@@ -46,3 +46,20 @@ fn the_capture_prompt_asks_for_the_whole_screen() {
     let kt = read("plugins/screen/android/src/main/java/ScreenPlugin.kt");
     assert!(kt.contains("createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())"), "Android 14+ may offer a single app");
 }
+
+#[test]
+fn plugin_manifest_omits_legacy_capture_and_accessibility_declarations() {
+    let manifest = read("plugins/screen/android/src/main/AndroidManifest.xml");
+    for banned in [
+        "OverlayService",
+        "BIND_ACCESSIBILITY_SERVICE",
+        "CaptureService",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_MEDIA_PROJECTION",
+        "SYSTEM_ALERT_WINDOW",
+        "POST_NOTIFICATIONS",
+    ] {
+        assert!(!manifest.contains(banned), "manifest still declares {banned}");
+    }
+    assert!(manifest.contains("WRITE_EXTERNAL_STORAGE"));
+}

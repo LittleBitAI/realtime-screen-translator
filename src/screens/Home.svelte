@@ -51,6 +51,10 @@
 
   let unsupported = !api.canOpenSites();
   let notice = $derived(status?.notice ? notices[status.notice] : null);
+  let activeProvider = $derived(status?.provider ?? 'gemini');
+  let activeKeySet = $derived(status ? (activeProvider === 'openai' ? !!status.openai_key_set : !!status.key_set) : false);
+  let activeKeyTail = $derived(status ? (activeProvider === 'openai' ? status.openai_key_tail : status.key_tail) : null);
+  let activeKeyLabel = $derived(activeProvider === 'openai' ? 'OpenAI API 키' : 'Gemini API 키');
 
   async function open(address = url) {
     const typed = address.trim();
@@ -60,7 +64,7 @@
       problem = { text: readerUnsupported };
       return;
     }
-    if (status && !status.key_set) {
+    if (status && !activeKeySet) {
       problem = { text: openError('key_missing'), options: true };
       return;
     }
@@ -183,8 +187,8 @@
           {#if notice.options}<a href="/options" onclick={link} class="mt-2 inline-flex min-h-12 items-center rounded-lg bg-primary px-4 text-white no-underline">설정으로 가기</a>{/if}
         {:else if !status}
           <p class="m-0">상태를 읽는 중입니다.</p>
-        {:else if !status.key_set}
-          <p class="m-0">번역하려면 Gemini API 키를 먼저 넣어 주세요.</p>
+        {:else if !activeKeySet}
+          <p class="m-0">번역하려면 {activeKeyLabel}를 먼저 넣어 주세요.</p>
           <a href="/options" onclick={link} class="mt-2 inline-flex min-h-12 items-center rounded-lg bg-primary px-4 text-white no-underline">설정으로 가기</a>
         {:else}
           <p class="m-0">번역 준비 완료</p>
@@ -193,8 +197,8 @@
 
       <dl class="m-0 mt-4 flex flex-col gap-2">
         <div class="flex items-center justify-between gap-2">
-          <dt>Gemini API 키</dt>
-          <dd class="m-0 text-right">{#if status}{status.key_set ? `끝 ${status.key_tail}` : '없음'}{:else}{@render blank('w-18')}{/if}</dd>
+          <dt>{activeKeyLabel}</dt>
+          <dd class="m-0 text-right">{#if status}{activeKeySet ? `끝 ${activeKeyTail}` : '없음'}{:else}{@render blank('w-18')}{/if}</dd>
         </div>
         <div class="flex items-center justify-between gap-2">
           <dt>원문 언어</dt>

@@ -1,0 +1,25 @@
+Source commit: 87a37e099938db6e195e656effaf21ad8a950a33
+Previous reviewed head: f4c7f4636afe774007d9c7fadd78203b113660ca
+Environment: windows AMD64, Chromium 149.0.7827.55, Python 3.13.9, CARGO_BUILD_JOBS=1
+
+Android build at 87a37e099938db6e195e656effaf21ad8a950a33:
+- Rust aarch64-linux-android lib: cargo tauri android build --debug --apk --target aarch64 --features app --ci -c tauri-override.json (compiled cleanly; Windows symlink privilege limitation required copying the .so and running gradlew.bat)
+- librealtime_screen_translator.so sha256: f2bb55eef9d16f902310fa6f067fc56213bf01c7027997d9488e7f7a782cd90b
+- Gradle assembleUniversalDebug: BUILD SUCCESSFUL in 40s (76 actionable tasks: 4 executed, 72 up-to-date)
+- app-universal-debug.apk sha256: 41acd156c2a6004e4e90495701e269ed78797d878fdd6b6a66754ed28db0fa1a
+- Play Protect sideload confirmation (owner report, reused from f4c7f46; AndroidManifest.xml and Kotlin plugin files are byte-identical between f4c7f46 and 87a37e0): "Installed without block (Recommended)"
+
+Browser and API verification at 87a37e099938db6e195e656effaf21ad8a950a33:
+- Isolated web-host HTTP API tests: src-tauri/tests/web_host_files.rs (5 passed; includes multi_provider_settings_routes_validate_persist_and_isolate_keys)
+- Real Chromium Playwright journey on /options against web-host (desktop 1280x900 and phone 360x800): 10/10 checks passed, 0 console/page errors, minTouchTarget=48, overflowX=false
+- web-host.exe sha256: 54e668ecef725351f15a1dfe205a474c5ea1682d603b78340447ac8e3067c95f
+- dist/index.html sha256: 76c444d637950ef7b2690d1cb449dd6c95b744bc1740c280b8a1972e3aaf4243
+
+Files (sha256):
+apk-badging.txt c5bd531499b2777e2c67a20a419d123156564172d24eea748f16f7356b1b57f2
+focused-tests.txt 46a6f543cca16160a81220dd5ea15cd2cd5d498375014cd1b2db6d7e03c69809
+merged-manifest.xml cd833a9e5d7d5b1502f100b5465905cc569bd1b55bb43a43599bbbdb049d053a
+options-browser-report.json 2d0810439065763a7c813396f955d8214b2f2678d977c3abec4712ef1379a0b5
+options-desktop.png 1729bbe256be5d8c7ebc002bd7b4fd63742544d78a0a719d05df87d5cb67f4e2
+options-phone.png e737153d46427db41c4a8ac862def21a82624e31d6e5faf02d4bb27ca88359d4
+verify-options.py 56403033462f6895e7abbd2df33d19d7f92763b6d8e24b61faa3042861ddba7b

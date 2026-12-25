@@ -203,6 +203,89 @@ fn the_browser_host_never_reports_a_capture_it_cannot_do() {
 }
 
 #[test]
+fn multi_provider_settings_routes_validate_persist_and_isolate_keys() {
+    use serde_json::{json, Value};
+
+    let host = Host::start("multi-provider");
+    let get = |path: &str| host.call("GET", path, &Value::Null);
+    let s = get("/status");
+    assert_eq!(s["key_set"], false);
+    assert_eq!(s["openai_key_set"], false);
+    assert_eq!(s["openai_key_tail"], Value::Null);
+    assert_eq!(s["model"], "gemini-3.1-flash-lite");
+    assert_eq!(s["provider"], "gemini");
+
+    // Gemini AIza... then AQ. with dots accepted and masked.
+    let aiza = "AIzaSyHttpRouteKey_12345678abcd";
+    let aq = "AQ.Ab8RN6HttpToken.WithDots_7890wxyz";
+    let oai = format!("sk-proj-{}", "Z9y8".repeat(126));
+    assert_eq!(oai.len(), 512);
+
+    let r = host.call("PUT", "/settings/gemini-key", &json!({ "key": aiza }));
+    assert_eq!((r["key_set"].clone(), r["key_tail"].clone()), (true.into(), "abcd".into()));
+    let r = host.call("PUT", "/settings/gemini-key", &json!({ "key": aq }));
+    assert_eq!((r["key_set"].clone(), r["key_tail"].clone()), (true.into(), "wxyz".into()));
+
+    // OpenAI key up to 512 chars stored independently.
+    let r = host.call("PUT", "/settings/openai-key", &json!({ "key": oai }));
+    assert_eq!((r["key_set"].clone(), r["key_tail"].clone()), (true.into(), "Z9y8".into()));
+
+    // Format violations return 400 key_format on both provider routes.
+    let too_long = format!("sk-{}", "x".repeat(510));
+    for route in ["/settings/gemini-key", "/settings/openai-key"] {
+        for bad in ["short_key", "AQ.has space.1234567890", "sk-has\nline-1234567890", too_long.as_str()] {
+            let raw = json!({ "key": bad }).to_string().into_bytes();
+            let resp = host.send("PUT", route, &raw).expect("no answer");
+            assert_eq!(resp.status, 400, "{route} {bad:?}");
+            let body: Value = serde_json::from_slice(&resp.body).unwrap();
+            assert_eq!(body["error"], "key_format", "{route} {bad:?}");
+        }
+    }
+
+    // Model switching accepts the exact pool and rejects invalid pairs with 400 bad_model.
+    for (provider, model) in [
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("openai", "gpt-6-luna"),
+        ("gemini", "gemini-3.1-flash-lite"),
+    ] {
+        let out = host.call("PUT", "/settings/model", &json!({ "provider": provider, "model": model }));
+        assert_eq!((out["provider"].clone(), out["model"].clone()), (provider.into(), model.into()));
+    }
+    for payload in [
+        json!({ "provider": "gemini", "model": "gpt-6-luna" }),
+        json!({ "provider": "openai", "model": "gemini-3.1-flash-lite" }),
+        json!({ "provider": "gemini", "model": "gemini-2.5-pro" }),
+        json!({ "model": "gpt-99" }),
+    ] {
+        let resp = host.send("PUT", "/settings/model", payload.to_string().as_bytes()).expect("no answer");
+        assert_eq!(resp.status, 400, "{payload}");
+        let body: Value = serde_json::from_slice(&resp.body).unwrap();
+        assert_eq!(body["error"], "bad_model", "{payload}");
+    }
+
+    // Status exposes only tails, never full secrets.
+    let s = get("/status");
+    let raw_s = s.to_string();
+    assert_eq!(s["key_set"], true);
+    assert_eq!(s["key_tail"], "wxyz");
+    assert_eq!(s["openai_key_set"], true);
+    assert_eq!(s["openai_key_tail"], "Z9y8");
+    assert_eq!(s["model"], "gemini-3.1-flash-lite");
+    assert_eq!(s["provider"], "gemini");
+    assert!(!raw_s.contains(&aq[..aq.len() - 4]));
+    assert!(!raw_s.contains(&oai[..oai.len() - 4]));
+
+    // Deleting OpenAI key preserves Gemini AQ. key.
+    let del = host.call("PUT", "/settings/openai-key", &json!({ "key": "" }));
+    assert_eq!((del["key_set"].clone(), del["key_tail"].clone()), (false.into(), Value::Null));
+    let s = get("/status");
+    assert_eq!(s["key_set"], true);
+    assert_eq!(s["key_tail"], "wxyz");
+    assert_eq!(s["openai_key_set"], false);
+    assert_eq!(s["gemini_requests"], 0);
+}
+
+#[test]
 fn the_files_route_serves_previews_and_exports_and_denies_every_other_form() {
     let host = Host::start("files");
     let planted = b"planted-not-for-the-reader";

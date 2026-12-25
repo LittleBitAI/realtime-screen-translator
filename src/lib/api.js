@@ -50,6 +50,8 @@ async function call(cmd, args, method, path, body) {
 export const api = {
   status: () => call('get_status', {}, 'GET', '/status'),
   putKey: (key) => call('put_settings_gemini_key', { key }, 'PUT', '/settings/gemini-key', { key }),
+  putOpenAiKey: (key) => call('put_settings_openai_key', { key }, 'PUT', '/settings/openai-key', { key }),
+  putModel: (model, provider = null) => call('put_settings_model', { provider, model }, 'PUT', '/settings/model', { provider, model }),
   putSourceLang: (lang) => call('put_settings_source_lang', { lang }, 'PUT', '/settings/source-lang', { lang }),
   /** Only the installed app can show another site with the translation on it (P12). */
   canOpenSites: inTauri,

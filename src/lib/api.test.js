@@ -38,6 +38,8 @@ describe('api over HTTP', () => {
     await api.editLibrary({ action: 'remove', list: 4, book: 3 });
     await api.exportBook(3, 'webp');
     await api.putKey('k');
+    await api.putOpenAiKey('sk-test');
+    await api.putModel('gpt-6-luna', 'openai');
     await api.putSourceLang('en');
     expect(f.mock.calls.map(([p, o]) => [o.method, p, o.body])).toEqual([
       ['GET', '/books?limit=20', undefined],
@@ -47,6 +49,8 @@ describe('api over HTTP', () => {
       ['POST', '/library/edit', '{"action":"remove","list":4,"book":3}'],
       ['POST', '/books/3/export', '{"format":"webp"}'],
       ['PUT', '/settings/gemini-key', '{"key":"k"}'],
+      ['PUT', '/settings/openai-key', '{"key":"sk-test"}'],
+      ['PUT', '/settings/model', '{"provider":"openai","model":"gpt-6-luna"}'],
       ['PUT', '/settings/source-lang', '{"lang":"en"}'],
     ]);
     // A browser cannot show another site with the translation on it.
