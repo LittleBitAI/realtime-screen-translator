@@ -13,7 +13,7 @@ const pinned = {
   'browser-report.json': '68de4cab1947358e2f2207a39e90e418d39661d281776cf0515003eb42f2a727',
   'focused-tests.txt': 'fab148f3b53c1d7d3d935769f69ed5561fc5566a1f56b4df96897dcb928d0e5f',
   'verification.txt': '660a81894ff70be8a430e96fefb5aa98ac7051d178130d0093f3dbebc6cebf17',
-  'verify-balloons.mjs': '7cc1752d90ec56f090349a3a5e4805d2286152b7e479a6d700cd8c1bc3588d479',
+  'verify-balloons.mjs': '7cc1752d90ec56f090349a3a5e4805d2286152b7e479a6d700cd8c1bc3588d47',
 };
 
 const git = (...args) => execFileSync('git', args);
