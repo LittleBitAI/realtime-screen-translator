@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bookName, exportDone, exportError, keyError, langText, openError } from './text.js';
+import { bookName, exportDone, exportError, keyError, langText, modelError, models, openError } from './text.js';
 
 describe('text', () => {
   it('names the source language', () => {
@@ -21,6 +21,8 @@ describe('text', () => {
 
   it('explains each error code', () => {
     expect(keyError('key_format')).toContain('키 모양');
+    expect(modelError('bad_model')).toContain('지원하지 않는 모델');
+    expect(models.map((m) => m.id)).toEqual(['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gpt-6-luna']);
     expect(exportError('empty_book')).toContain('내보낼 그림이 없습니다');
     expect(openError('key_missing')).toContain('키가 없습니다');
     expect(openError('bad_url')).toContain('주소가 맞지 않습니다');

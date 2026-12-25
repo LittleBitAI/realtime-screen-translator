@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 const KEY_SETTING: &str = "gemini_api_key";
+const OPENAI_KEY_SETTING: &str = "openai_api_key";
 const MODEL_SETTING: &str = "gemini_model";
 
 #[path = "reader.rs"]
@@ -269,6 +270,7 @@ fn out(p: &PlacementRow, scroll_y: i64) -> PlacementOut {
 struct State {
     db: Db,
     key: Option<String>,
+    openai_key: Option<String>,
     model: String,
     known: Vec<Known>,
     session: Option<Session>,
@@ -298,6 +300,7 @@ pub struct Backend {
     platform: Arc<dyn Platform>,
     data_dir: PathBuf,
     gemini_base: String,
+    openai_base: String,
     // P12: the page keys being read now, and answers not yet kept.
     pages: reader::Pages,
 }
@@ -391,7 +394,15 @@ fn title(now: i64) -> String {
 }
 
 fn key_ok(key: &str) -> bool {
-    key.len() >= 20 && key.len() <= 200 && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    (20..=512).contains(&key.len())
+        && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn load_sealed_key(db: &Db, name: &str, platform: &dyn Platform) -> Result<Option<String>, String> {
+    Ok(store::setting(db, name)
+        .map_err(|e| e.to_string())?
+        .and_then(|sealed| platform.unseal(&sealed))
+        .and_then(|k| String::from_utf8(k).ok()))
 }
 
 fn tail(key: &str) -> String {
@@ -408,14 +419,13 @@ struct Job {
 impl Backend {
     pub fn open(data_dir: PathBuf, gemini_base: Option<String>, platform: Arc<dyn Platform>) -> Result<Backend, String> {
         let db = store::open(&data_dir, now_ms()).map_err(|e| e.to_string())?;
-        let key = store::setting(&db, KEY_SETTING)
-            .map_err(|e| e.to_string())?
-            .and_then(|sealed| platform.unseal(&sealed))
-            .and_then(|k| String::from_utf8(k).ok());
+        let key = load_sealed_key(&db, KEY_SETTING, platform.as_ref())?;
+        let openai_key = load_sealed_key(&db, OPENAI_KEY_SETTING, platform.as_ref())?;
         let model = store::setting(&db, MODEL_SETTING)
             .ok()
             .flatten()
             .and_then(|m| String::from_utf8(m).ok())
+            .filter(|m| gemini::provider_for_model(m).is_some())
             .unwrap_or_else(|| gemini::DEFAULT_MODEL.to_string());
         let known = store::translations(&db)
             .map_err(|e| e.to_string())?
@@ -424,15 +434,22 @@ impl Backend {
                 Some(Known { fp: fingerprint::from_hex(&t.fingerprint)?, hex: t.fingerprint, aspect: t.aspect, status: t.status, ko: t.translation_ko })
             })
             .collect();
-        let state = State { db, key, model, known, session: None, generation: 0, gemini_requests: 0, notice: None };
+        let state = State { db, key, openai_key, model, known, session: None, generation: 0, gemini_requests: 0, notice: None };
+        let openai_base = std::env::var("RST_OPENAI_BASE_URL").unwrap_or_else(|_| gemini::OPENAI_BASE.to_string());
         Ok(Backend {
             state: Arc::new(Mutex::new(state)),
             lifecycle: Mutex::new(()),
             platform,
             data_dir,
             gemini_base: gemini_base.unwrap_or_else(|| gemini::DEFAULT_BASE.to_string()),
+            openai_base,
             pages: reader::Pages::default(),
         })
+    }
+
+    pub fn with_openai_base(mut self, base: String) -> Self {
+        self.openai_base = base;
+        self
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -469,11 +486,16 @@ impl Backend {
         let source_lang = self.source_lang();
         let st = self.lock();
         let perms = self.platform.permissions();
+        let provider = gemini::provider_for_model(&st.model).unwrap_or(gemini::Provider::Gemini).as_str();
         Status {
             on: st.session.is_some(),
             mode: st.session.as_ref().and_then(|s| s.mode).unwrap_or("idle"),
             key_set: st.key.is_some(),
             key_tail: st.key.as_deref().map(tail),
+            openai_key_set: st.openai_key.is_some(),
+            openai_key_tail: st.openai_key.as_deref().map(tail),
+            model: st.model.clone(),
+            provider,
             capture_supported: self.platform.can_capture(),
             capture_allowed: perms.capture,
             overlay_allowed: perms.overlay,
@@ -484,11 +506,26 @@ impl Backend {
     }
 
     pub fn put_key(&self, req: KeyIn) -> ApiResult<KeyOut> {
+        self.put_provider_key(gemini::Provider::Gemini, req)
+    }
+
+    pub fn put_openai_key(&self, req: KeyIn) -> ApiResult<KeyOut> {
+        self.put_provider_key(gemini::Provider::OpenAi, req)
+    }
+
+    fn put_provider_key(&self, provider: gemini::Provider, req: KeyIn) -> ApiResult<KeyOut> {
         let key = req.key.trim().to_string();
+        let setting_name = match provider {
+            gemini::Provider::Gemini => KEY_SETTING,
+            gemini::Provider::OpenAi => OPENAI_KEY_SETTING,
+        };
         let mut st = self.lock();
         if key.is_empty() {
-            store::delete_setting(&st.db, KEY_SETTING)?;
-            st.key = None;
+            store::delete_setting(&st.db, setting_name)?;
+            match provider {
+                gemini::Provider::Gemini => st.key = None,
+                gemini::Provider::OpenAi => st.openai_key = None,
+            }
             return Ok(KeyOut { key_set: false, key_tail: None });
         }
         if !key_ok(&key) {
@@ -496,13 +533,28 @@ impl Backend {
         }
         // No secure store on this device: refuse rather than keep the key weakly.
         let sealed = self.platform.seal(key.as_bytes()).ok_or(ApiError("secure_storage_unavailable"))?;
-        store::put_setting(&st.db, KEY_SETTING, &sealed, now_ms())?;
+        store::put_setting(&st.db, setting_name, &sealed, now_ms())?;
         let tail = tail(&key);
-        st.key = Some(key);
+        match provider {
+            gemini::Provider::Gemini => st.key = Some(key),
+            gemini::Provider::OpenAi => st.openai_key = Some(key),
+        }
         if st.notice == Some("key_invalid") {
             st.notice = None;
         }
         Ok(KeyOut { key_set: true, key_tail: Some(tail) })
+    }
+
+    pub fn put_model(&self, req: ModelIn) -> ApiResult<ModelOut> {
+        let provider = match req.provider.as_deref() {
+            Some(p) => gemini::validate_provider_model(p, &req.model),
+            None => gemini::provider_for_model(&req.model),
+        }
+        .ok_or(ApiError("bad_model"))?;
+        let mut st = self.lock();
+        store::put_setting(&st.db, MODEL_SETTING, req.model.as_bytes(), now_ms())?;
+        st.model = req.model.clone();
+        Ok(ModelOut { provider: provider.as_str(), model: req.model })
     }
 
     pub fn request_permissions(&self) -> PermissionsOut {
@@ -1099,7 +1151,10 @@ impl Backend {
     fn send_jobs(&self, guard: MutexGuard<'_, State>, key: String, jobs: Vec<Job>) {
         let Some(s) = guard.session.as_ref().filter(|_| !jobs.is_empty()) else { return };
         let (gen, agent) = (s.gen, s.agent.clone());
-        let model = guard.model.clone();
+        let model = match gemini::provider_for_model(&guard.model) {
+            Some(gemini::Provider::Gemini) => guard.model.clone(),
+            _ => gemini::DEFAULT_MODEL.to_string(),
+        };
         drop(guard);
         self.spawn_jobs(gen, agent, key, model, jobs);
     }

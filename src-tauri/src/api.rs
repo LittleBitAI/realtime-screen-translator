@@ -54,6 +54,10 @@ pub struct Status {
     pub mode: &'static str,
     pub key_set: bool,
     pub key_tail: Option<String>,
+    pub openai_key_set: bool,
+    pub openai_key_tail: Option<String>,
+    pub model: String,
+    pub provider: &'static str,
     /// False where this host cannot capture other apps' screens at all.
     pub capture_supported: bool,
     pub capture_allowed: bool,
@@ -73,6 +77,19 @@ pub struct KeyIn {
 pub struct KeyOut {
     pub key_set: bool,
     pub key_tail: Option<String>,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct ModelIn {
+    #[serde(default)]
+    pub provider: Option<String>,
+    pub model: String,
+}
+
+#[derive(Serialize, Debug)]
+pub struct ModelOut {
+    pub provider: &'static str,
+    pub model: String,
 }
 
 #[derive(Serialize, Debug)]

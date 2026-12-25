@@ -73,11 +73,9 @@ impl Backend {
     }
 
     /// The Korean shapes of one page picture: saved ones when this picture
-    /// was read before in this language, otherwise one Gemini request.
+    /// was read before in this language, otherwise one provider request.
     pub fn read_page(&self, req: PageIn) -> ApiResult<PageOut> {
-        if self.lock().key.is_none() {
-            return Err(ApiError("key_missing"));
-        }
+        active_key(&self.lock())?;
         self.read_picture(ReaderSource::Site(&req), || match &req.image {
             Some(b) if !b.is_empty() => Ok(b.clone()),
             _ => fetch(&req.src, &req.page_url),
@@ -181,7 +179,7 @@ impl Backend {
             // Read before, but not kept: only the saving is tried again.
             Some(items) => items,
             None => {
-                let key = self.lock().key.clone().ok_or(ApiError("key_missing"))?;
+                let key = active_key(&self.lock())?;
                 let context = self.context(source, &lang)?;
                 self.ask_page(bytes, mime, &lang, &context, &model, &key)?
             }
@@ -305,15 +303,26 @@ impl Backend {
         Ok(lines)
     }
 
-    /// One Gemini request for the whole page (R9, R10 in `gemini::read_page`).
+    /// One translation request for the whole page: Gemini (`AIza...` or
+    /// `AQ.` auto-routed to Vertex AI Express Mode) or OpenAI (`gpt-6-luna`).
     fn ask_page(&self, bytes: &[u8], mime: &str, lang: &str, context: &[PageItem], model: &str, key: &str) -> ApiResult<Vec<PageItem>> {
+        let provider = gemini::provider_for_model(model).ok_or(ApiError("bad_model"))?;
         let agent = gemini::agent();
-        let client = gemini::Client { agent: &agent, base: &self.gemini_base, model, key };
         let may_send = || {
             self.lock().gemini_requests += 1;
             true
         };
-        match client.read_page(bytes, mime, lang, context, &may_send) {
+        let (result, base) = match provider {
+            gemini::Provider::Gemini => {
+                let client = gemini::Client { agent: &agent, base: &self.gemini_base, model, key };
+                (client.read_page(bytes, mime, lang, context, &may_send), self.gemini_base.as_str())
+            }
+            gemini::Provider::OpenAi => (
+                gemini::read_page_openai(&agent, &self.openai_base, model, key, bytes, mime, lang, context, &may_send),
+                self.openai_base.as_str(),
+            ),
+        };
+        match result {
             Ok(items) => {
                 let mut st = self.lock();
                 if matches!(st.notice, Some("key_invalid" | "gemini_unreachable")) {
@@ -322,7 +331,7 @@ impl Backend {
                 Ok(items)
             }
             Err(e) => {
-                let error = page_gemini_error(e, &self.gemini_base);
+                let error = page_gemini_error(e, base);
                 if matches!(error.0, "key_invalid" | "gemini_unreachable") {
                     self.lock().notice = Some(error.0);
                 }
@@ -333,10 +342,24 @@ impl Backend {
 
 }
 
+fn active_key(st: &State) -> ApiResult<String> {
+    let provider = gemini::provider_for_model(&st.model).ok_or(ApiError("bad_model"))?;
+    match provider {
+        gemini::Provider::Gemini => st.key.clone().ok_or(ApiError("key_missing")),
+        gemini::Provider::OpenAi => st.openai_key.clone().ok_or(ApiError("key_missing")),
+    }
+}
+
 fn page_gemini_error(error: GeminiError, base: &str) -> ApiError {
     ApiError(match error {
         GeminiError::KeyInvalid => "key_invalid",
-        GeminiError::Unreachable if base.trim_end_matches('/') != gemini::DEFAULT_BASE => "gemini_dev_unreachable",
+        GeminiError::Unreachable
+            if base.trim_end_matches('/') != gemini::DEFAULT_BASE
+                && base.trim_end_matches('/') != gemini::VERTEX_EXPRESS_BASE
+                && base.trim_end_matches('/') != gemini::OPENAI_BASE =>
+        {
+            "gemini_dev_unreachable"
+        }
         GeminiError::Unreachable | GeminiError::Cancelled => "gemini_unreachable",
         GeminiError::Unreadable => "gemini_unreadable",
         GeminiError::Quota => "gemini_quota",

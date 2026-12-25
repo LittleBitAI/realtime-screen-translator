@@ -12,6 +12,8 @@ vi.mock('../lib/api.js', async (real) => {
     api: {
       status: vi.fn(),
       putKey: vi.fn(),
+      putOpenAiKey: vi.fn(),
+      putModel: vi.fn(),
       putSourceLang: vi.fn(),
       canOpenSites: vi.fn(() => true),
       openSite: vi.fn(),
@@ -29,6 +31,10 @@ vi.mock('../lib/api.js', async (real) => {
 const off = {
   key_set: false,
   key_tail: null,
+  openai_key_set: false,
+  openai_key_tail: null,
+  model: 'gemini-3.1-flash-lite',
+  provider: 'gemini',
   notice: null,
   gemini_requests: 0,
   source_lang: 'ja',
@@ -246,21 +252,26 @@ describe('S2 Library', () => {
 });
 
 describe('S3 Options', () => {
+  const geminiInput = () => screen.getByLabelText(/^(새 키|바꿀 새 키)$/);
+  const openaiInput = () => screen.getByLabelText(/^(새 OpenAI 키|바꿀 새 OpenAI 키)$/);
+
   it('empty: no key, delete locked', async () => {
     api.status.mockResolvedValue(off);
     render(Options);
     await screen.findByText(/저장된 키가 없습니다/);
     expect(screen.getByRole('button', { name: '키 지우기' }).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'OpenAI 키 지우기' }).disabled).toBe(true);
   });
 
   it('error: a 500 says so', async () => {
     api.status.mockImplementation(failing);
     render(Options);
     await screen.findByText(/저장된 키를 읽지 못했습니다/);
-    expect(screen.getByText('알 수 없음')).toBeTruthy();
+    expect(screen.getAllByText('알 수 없음').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('없음')).toBeNull();
     // A new key can still be put in.
-    expect(screen.getByRole('textbox').disabled).toBe(false);
+    expect(geminiInput().disabled).toBe(false);
+    expect(openaiInput().disabled).toBe(false);
   });
 
   it('loading: the input is locked while reading and while saving', async () => {
@@ -268,7 +279,7 @@ describe('S3 Options', () => {
     let done;
     api.putKey.mockImplementation(() => new Promise((r) => (done = r)));
     render(Options);
-    const input = screen.getByRole('textbox');
+    const input = geminiInput();
     expect(input.disabled).toBe(true);
     await screen.findByText(/저장된 키가 없습니다/);
     expect(input.disabled).toBe(false);
@@ -286,7 +297,7 @@ describe('S3 Options', () => {
     api.putKey.mockRejectedValue(new ApiError('key_format', 400));
     render(Options);
     await screen.findByText(/저장된 키가 없습니다/);
-    const input = screen.getByRole('textbox');
+    const input = geminiInput();
     await fireEvent.input(input, { target: { value: 'bad key' } });
     await fireEvent.click(screen.getByRole('button', { name: '저장' }));
     await screen.findByText(/키 모양이 맞지 않습니다/);
@@ -310,20 +321,60 @@ describe('S3 Options', () => {
     expect(en.checked).toBe(true);
   });
 
-  it('full: saves, then shows only the tail and can delete', async () => {
+  it('switches among the three supported models and restores on failure', async () => {
+    api.status.mockResolvedValue(off);
+    api.putModel.mockResolvedValueOnce({ provider: 'gemini', model: 'gemini-3.5-flash-lite' });
+    api.putModel.mockResolvedValueOnce({ provider: 'openai', model: 'gpt-6-luna' });
+    api.putModel.mockRejectedValueOnce(new ApiError('bad_model', 400));
+    render(Options);
+    const g31 = await screen.findByRole('radio', { name: /gemini-3\.1-flash-lite/ });
+    const g35 = screen.getByRole('radio', { name: /gemini-3\.5-flash-lite/ });
+    const luna = screen.getByRole('radio', { name: /gpt-6-luna/ });
+    await waitFor(() => expect(g31.checked).toBe(true));
+
+    await fireEvent.click(g35);
+    await screen.findByText(/Gemini 3\.5 Flash Lite로 번역합니다/);
+    expect(api.putModel).toHaveBeenLastCalledWith('gemini-3.5-flash-lite', 'gemini');
+    expect(g35.checked).toBe(true);
+
+    await fireEvent.click(luna);
+    await screen.findByText(/OpenAI API 키가 아직 없습니다/);
+    expect(api.putModel).toHaveBeenLastCalledWith('gpt-6-luna', 'openai');
+    expect(luna.checked).toBe(true);
+
+    await fireEvent.click(g31);
+    await screen.findByText(/지원하지 않는 모델/);
+    expect(luna.checked).toBe(true);
+  });
+
+  it('full: saves, masks and deletes Gemini (including AQ.) and OpenAI keys independently', async () => {
     api.status.mockResolvedValue(off);
     api.putKey.mockImplementation(async (k) =>
       k ? { key_set: true, key_tail: k.slice(-4) } : { key_set: false, key_tail: null },
     );
+    api.putOpenAiKey.mockImplementation(async (k) =>
+      k ? { key_set: true, key_tail: k.slice(-4) } : { key_set: false, key_tail: null },
+    );
     render(Options);
     await screen.findByText(/저장된 키가 없습니다/);
-    const input = screen.getByRole('textbox');
-    await fireEvent.input(input, { target: { value: 'AIzaSyExampleKey_1234wxyz' } });
+
+    const gIn = geminiInput();
+    await fireEvent.input(gIn, { target: { value: 'AQ.Ab8RN6Example.Key_1234wxyz' } });
     await fireEvent.click(screen.getByRole('button', { name: '저장' }));
     await screen.findByText('••••wxyz');
-    expect(input.value).toBe('');
+    expect(gIn.value).toBe('');
+
+    const oIn = openaiInput();
+    await fireEvent.input(oIn, { target: { value: 'sk-proj-OpenAiExample_9876qwer' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'OpenAI 저장' }));
+    await screen.findByText('••••qwer');
+    expect(oIn.value).toBe('');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'OpenAI 키 지우기' }));
+    await waitFor(() => expect(api.putOpenAiKey).toHaveBeenLastCalledWith(''));
+    expect(screen.getByText('••••wxyz')).toBeTruthy();
+
     await fireEvent.click(screen.getByRole('button', { name: '키 지우기' }));
-    await screen.findByText('키를 지웠습니다.');
-    expect(api.putKey).toHaveBeenLastCalledWith('');
+    await waitFor(() => expect(api.putKey).toHaveBeenLastCalledWith(''));
   });
 });

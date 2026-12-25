@@ -5,6 +5,8 @@
 const COMMANDS: &[&str] = &[
     "get_status",
     "put_settings_gemini_key",
+    "put_settings_openai_key",
+    "put_settings_model",
     "post_permissions_request",
     "post_translation_start",
     "post_translation_stop",

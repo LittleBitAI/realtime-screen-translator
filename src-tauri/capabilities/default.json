@@ -8,6 +8,8 @@
     "core:default",
     "allow-get-status",
     "allow-put-settings-gemini-key",
+    "allow-put-settings-openai-key",
+    "allow-put-settings-model",
     "allow-post-permissions-request",
     "allow-post-translation-start",
     "allow-post-translation-stop",

@@ -1,7 +1,9 @@
-//! A5: Gemini `generateContent` requests. One request reads the Japanese
-//! text of a batch of crops (R26), a second translates that text with no
-//! pictures (R27). The reader sends a whole page in one request that finds
-//! the balloons and translates them ([`Client::read_page`]). All turn every
+//! A5: Gemini `generateContent` requests (AI Studio and Vertex AI Express
+//! Mode) and OpenAI Chat Completions requests (`gpt-6-luna`). One Gemini
+//! request reads the Japanese text of a batch of crops (R26), a second
+//! translates that text with no pictures (R27). The reader sends a whole page
+//! in one request that finds the balloons and translates them
+//! ([`Client::read_page`], [`read_page_openai`]). Gemini requests turn every
 //! safety filter `OFF` (R9) and end with a `model` turn holding the start of
 //! the JSON answer (R10).
 
@@ -11,9 +13,66 @@ use std::time::Duration;
 
 pub const DEFAULT_MODEL: &str = "gemini-3.1-flash-lite";
 pub const DEFAULT_BASE: &str = "https://generativelanguage.googleapis.com";
+pub const VERTEX_EXPRESS_BASE: &str = "https://aiplatform.googleapis.com";
+pub const OPENAI_BASE: &str = "https://api.openai.com";
+pub const GEMINI_MODELS: [&str; 2] = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"];
+pub const OPENAI_MODELS: [&str; 1] = ["gpt-6-luna"];
+pub const ALLOWED_MODELS: [&str; 3] = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gpt-6-luna"];
 pub const READ_PREFILL: &str = "{\"ja\":[\"";
 pub const TRANSLATE_PREFILL: &str = "{\"ko\":[\"";
 pub const PAGE_PREFILL: &str = "{\"items\":[";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provider {
+    Gemini,
+    OpenAi,
+}
+
+impl Provider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Provider::Gemini => "gemini",
+            Provider::OpenAi => "openai",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "gemini" => Some(Provider::Gemini),
+            "openai" => Some(Provider::OpenAi),
+            _ => None,
+        }
+    }
+}
+
+pub fn provider_for_model(model: &str) -> Option<Provider> {
+    if GEMINI_MODELS.contains(&model) {
+        Some(Provider::Gemini)
+    } else if OPENAI_MODELS.contains(&model) {
+        Some(Provider::OpenAi)
+    } else {
+        None
+    }
+}
+
+pub fn validate_provider_model(provider: &str, model: &str) -> Option<Provider> {
+    let expected = Provider::parse(provider)?;
+    let actual = provider_for_model(model)?;
+    (expected == actual).then_some(expected)
+}
+
+/// Target URL for a Gemini request. Keys prefixed with `AQ.` auto-route to
+/// Vertex AI Express Mode (`/v1/publishers/google/models/...`); other keys
+/// stay on the Generative Language API (`/v1beta/models/...`).
+pub fn endpoint_url(base: &str, model: &str, key: &str) -> String {
+    let trimmed = base.trim_end_matches('/');
+    if key.starts_with("AQ.") {
+        let host = if trimmed == DEFAULT_BASE { VERTEX_EXPRESS_BASE } else { trimmed };
+        format!("{host}/v1/publishers/google/models/{model}:generateContent")
+    } else {
+        format!("{trimmed}/v1beta/models/{model}:generateContent")
+    }
+}
 
 const CATEGORIES: [&str; 5] = [
     "HARM_CATEGORY_HARASSMENT",
@@ -106,7 +165,7 @@ impl Client<'_> {
 
     /// The model's whole answer, prefill included.
     fn send(&self, parts: Vec<Value>, prefill: &str, may_send: &dyn Fn() -> bool) -> Result<String, GeminiError> {
-        let url = format!("{}/v1beta/models/{}:generateContent", self.base.trim_end_matches('/'), self.model);
+        let url = endpoint_url(self.base, self.model, self.key);
         let mut threshold = "OFF";
         loop {
             let body = json!({
@@ -151,6 +210,108 @@ impl Client<'_> {
                     });
                 }
             }
+        }
+    }
+}
+
+/// One manga page sent to OpenAI Chat Completions with multimodal image
+/// input and strict JSON schema output, parsed into [`PageItem`] values.
+#[allow(clippy::too_many_arguments)]
+pub fn read_page_openai(
+    agent: &ureq::Agent,
+    base: &str,
+    model: &str,
+    key: &str,
+    image: &[u8],
+    mime: &str,
+    lang: &str,
+    context: &[PageItem],
+    may_send: &dyn Fn() -> bool,
+) -> Result<Vec<PageItem>, GeminiError> {
+    let url = format!("{}/v1/chat/completions", base.trim_end_matches('/'));
+    let data = base64::engine::general_purpose::STANDARD.encode(image);
+    let body = json!({
+        "model": model,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": page_prompt(lang, context)},
+                    {"type": "image_url", "image_url": {"url": format!("data:{mime};base64,{data}")}}
+                ]
+            }
+        ],
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "manga_page_items",
+                "strict": true,
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "items": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "box_2d": {
+                                        "type": "array",
+                                        "items": {"type": "number"}
+                                    },
+                                    "balloon_2d": {
+                                        "anyOf": [
+                                            {"type": "array", "items": {"type": "number"}},
+                                            {"type": "null"}
+                                        ]
+                                    },
+                                    "speaker": {"type": "string"},
+                                    "src": {"type": "string"},
+                                    "ko": {"type": "string"}
+                                },
+                                "required": ["box_2d", "balloon_2d", "speaker", "src", "ko"],
+                                "additionalProperties": false
+                            }
+                        }
+                    },
+                    "required": ["items"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "temperature": 0.2,
+        "max_completion_tokens": 8192
+    });
+    if !may_send() {
+        return Err(GeminiError::Cancelled);
+    }
+    let resp = agent
+        .post(&url)
+        .header("Authorization", format!("Bearer {key}"))
+        .header("content-type", "application/json")
+        .send(body.to_string());
+    let mut resp = match resp {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("openai request failed: {e}");
+            return Err(GeminiError::Unreachable);
+        }
+    };
+    let status = resp.status().as_u16();
+    let text = resp.body_mut().read_to_string().unwrap_or_default();
+    match status {
+        200 => {
+            let v: Value = serde_json::from_str(&text).map_err(|_| GeminiError::Unreadable)?;
+            let content = v["choices"][0]["message"]["content"].as_str().ok_or(GeminiError::Unreadable)?;
+            parse_page(content).ok_or(GeminiError::Unreadable)
+        }
+        401 | 403 => Err(GeminiError::KeyInvalid),
+        _ => {
+            eprintln!("openai answered {status}: {}", text.chars().take(300).collect::<String>());
+            Err(match status {
+                429 => GeminiError::Quota,
+                500..=599 => GeminiError::Busy,
+                _ => GeminiError::Refused(status),
+            })
         }
     }
 }
@@ -378,6 +539,34 @@ pub fn parse(prefill: &str, continuation: &str, key: &str, n: usize) -> Option<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn endpoint_url_routes_aiza_and_aq_keys() {
+        assert_eq!(
+            endpoint_url(DEFAULT_BASE, "gemini-3.1-flash-lite", "AIzaSyExampleKey_12345678"),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent"
+        );
+        assert_eq!(
+            endpoint_url(DEFAULT_BASE, "gemini-3.5-flash-lite", "AQ.Ab8RN6Example.Key12345"),
+            "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.5-flash-lite:generateContent"
+        );
+        assert_eq!(
+            endpoint_url("http://127.0.0.1:9999/", "gemini-3.1-flash-lite", "AQ.LocalMock.Key123456"),
+            "http://127.0.0.1:9999/v1/publishers/google/models/gemini-3.1-flash-lite:generateContent"
+        );
+    }
+
+    #[test]
+    fn provider_model_validation_matches_requested_pool() {
+        assert_eq!(validate_provider_model("gemini", "gemini-3.1-flash-lite"), Some(Provider::Gemini));
+        assert_eq!(validate_provider_model("gemini", "gemini-3.5-flash-lite"), Some(Provider::Gemini));
+        assert_eq!(validate_provider_model("openai", "gpt-6-luna"), Some(Provider::OpenAi));
+        assert_eq!(validate_provider_model("gemini", "gpt-6-luna"), None);
+        assert_eq!(validate_provider_model("openai", "gemini-3.1-flash-lite"), None);
+        assert_eq!(validate_provider_model("gemini", "gemini-2.5-flash"), None);
+        assert_eq!(validate_provider_model("other", "gpt-6-luna"), None);
+        assert_eq!(provider_for_model("gpt-99"), None);
+    }
 
     /// A chapter's lines so far go with the page (ch256 p12 needs Rin's
     /// "아버지" from p7), the newest kept when there are more.

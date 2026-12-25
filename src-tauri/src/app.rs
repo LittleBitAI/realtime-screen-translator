@@ -441,6 +441,16 @@ fn put_settings_gemini_key(b: B<'_>, key: String) -> ApiResult<KeyOut> {
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
+fn put_settings_openai_key(b: B<'_>, key: String) -> ApiResult<KeyOut> {
+    b.put_openai_key(KeyIn { key })
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn put_settings_model(b: B<'_>, provider: Option<String>, model: String) -> ApiResult<ModelOut> {
+    b.put_model(ModelIn { provider, model })
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
 fn post_permissions_request(b: B<'_>) -> PermissionsOut {
     b.request_permissions()
 }
@@ -730,6 +740,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_status,
             put_settings_gemini_key,
+            put_settings_openai_key,
+            put_settings_model,
             post_permissions_request,
             post_translation_start,
             post_translation_stop,
