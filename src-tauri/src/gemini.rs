@@ -402,7 +402,7 @@ pub fn retranslate_concise_openai(
         200 => {
             let v: Value = serde_json::from_str(&text).map_err(|_| GeminiError::Unreadable)?;
             let content = v["choices"][0]["message"]["content"].as_str().ok_or(GeminiError::Unreadable)?;
-            parse(TRANSLATE_PREFILL, content, "ko", items.len()).ok_or(GeminiError::Unreadable)
+            parse_json_strings(content, "ko", items.len()).ok_or(GeminiError::Unreadable)
         }
         401 | 403 => Err(GeminiError::KeyInvalid),
         _ => Err(match status {
@@ -491,6 +491,11 @@ pub struct PageItem {
     pub speaker: String,
     pub src: String,
     pub ko: String,
+    /// Persisted Decision referee verdict (`"not_dialogue"`, `"bad_tight_box"`,
+    /// `"merged_balloons"`) so layout recomputation replays it locally with 0
+    /// API calls and non-dialogue is excluded from chapter context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referee: Option<String>,
 }
 
 /// A `[ymin, xmin, ymax, xmax]` box on the 0-1000 scale as fractions, if it is one.
@@ -537,7 +542,7 @@ fn parse_page_items(items: &[Value]) -> Option<Vec<PageItem>> {
                 return None;
             }
             let field = |k: &str| it[k].as_str().unwrap_or("").trim().to_string();
-            Some(PageItem { text: frac_box(&it["box_2d"])?, balloon: frac_box(&it["balloon_2d"]), speaker: field("speaker"), src: field("src"), ko })
+            Some(PageItem { text: frac_box(&it["box_2d"])?, balloon: frac_box(&it["balloon_2d"]), speaker: field("speaker"), src: field("src"), ko, referee: None })
         })
         .collect()
 }
@@ -635,6 +640,18 @@ fn bare_key(s: &str) -> Option<(usize, usize)> {
     None
 }
 
+/// Standalone JSON `{key: [n strings]}` parser accepting arbitrary whitespace
+/// and indentation (used for OpenAI structured JSON output, which has no prefill).
+pub fn parse_json_strings(json_str: &str, key: &str, n: usize) -> Option<Vec<String>> {
+    let v: Value = serde_json::from_str(json_str).ok()?;
+    let list: Vec<String> = v[key]
+        .as_array()?
+        .iter()
+        .map(|s| s.as_str().map(|s| s.trim().to_string()))
+        .collect::<Option<_>>()?;
+    (list.len() == n).then_some(list)
+}
+
 /// Prefill + continuation must read as JSON `{key: [n strings]}`.
 pub fn parse(prefill: &str, continuation: &str, key: &str, n: usize) -> Option<Vec<String>> {
     let full = with_prefill(prefill, continuation);
@@ -674,7 +691,7 @@ mod tests {
         for body in valid {
             assert_eq!(
                 parse_page_json(body),
-                Some(vec![PageItem { text: [0.1, 0.2, 0.3, 0.4], balloon: None, speaker: "A".into(), src: "HI".into(), ko: "안녕".into() }]),
+                Some(vec![PageItem { text: [0.1, 0.2, 0.3, 0.4], balloon: None, speaker: "A".into(), src: "HI".into(), ko: "안녕".into(), referee: None }]),
                 "{body}"
             );
         }
@@ -689,6 +706,21 @@ mod tests {
         ] {
             assert_eq!(parse_page_json(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn parse_json_strings_accepts_spaced_and_indented_openai_json() {
+        for body in [
+            r#"{"ko":["짧게"]}"#,
+            r#"{"ko": ["짧게", "멈춰!"]}"#.trim_end(),
+            "{\n  \"ko\": [\n    \"짧게\"\n  ]\n}",
+        ] {
+            let expected_len = if body.contains("멈춰") { 2 } else { 1 };
+            assert_eq!(parse_json_strings(body, "ko", expected_len).map(|v| v.len()), Some(expected_len), "{body}");
+        }
+        assert_eq!(parse_json_strings(r#"{"ko": ["짧게"]}"#, "ko", 2), None);
+        assert_eq!(parse_json_strings(r#"{"ko": [123]}"#, "ko", 1), None);
+        assert_eq!(parse_json_strings("not json", "ko", 1), None);
     }
 
     #[test]
@@ -707,7 +739,7 @@ mod tests {
     /// "아버지" from p7), the newest kept when there are more.
     #[test]
     fn the_prompt_carries_the_chapter_so_far() {
-        let line = |n: usize| PageItem { text: [0.0; 4], balloon: None, speaker: "Rin".into(), src: format!("LINE {n}"), ko: format!("줄 {n}") };
+        let line = |n: usize| PageItem { text: [0.0; 4], balloon: None, speaker: "Rin".into(), src: format!("LINE {n}"), ko: format!("줄 {n}"), referee: None };
         let context: Vec<PageItem> = (0..CONTEXT_LINES + 5).map(line).collect();
         let prompt = page_prompt("en", &context);
         assert!(prompt.contains("\nRin: LINE 5 => 줄 5") && prompt.contains(&format!("LINE {}", CONTEXT_LINES + 4)));
@@ -742,7 +774,7 @@ mod tests {
     #[test]
     fn a_page_answer_is_read_into_its_balloons() {
         let page = parse_page("{\"box_2d\":[100,200,300,400],\"balloon_2d\":[50,150,350,450],\"speaker\":\"Rentaro\",\"src\":\"HI\",\"ko\":\"안녕\"}]}").unwrap();
-        assert_eq!(page, vec![PageItem { text: [0.1, 0.2, 0.3, 0.4], balloon: Some([0.05, 0.15, 0.35, 0.45]), speaker: "Rentaro".into(), src: "HI".into(), ko: "안녕".into() }]);
+        assert_eq!(page, vec![PageItem { text: [0.1, 0.2, 0.3, 0.4], balloon: Some([0.05, 0.15, 0.35, 0.45]), speaker: "Rentaro".into(), src: "HI".into(), ko: "안녕".into(), referee: None }]);
         assert_eq!(parse_page("]}"), Some(vec![]));
         assert_eq!(parse_page("죄송합니다"), None);
         assert_eq!(parse(TRANSLATE_PREFILL, "안녕\"]}

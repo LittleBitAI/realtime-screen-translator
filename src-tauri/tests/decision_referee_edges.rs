@@ -255,11 +255,22 @@ fn decision_diagnoses_recover_box_split_verbosity_drop_and_preserve_small_text()
         assert_eq!(req.body["questions"]["tiny_cause"]["type"], "choice");
 
         let (base_b, rec_b) = (&base_out.boxes[0], &rec_out.boxes[0]);
-        assert!(rec_b.w * rec_b.h > base_b.w * base_b.h, "expanded cover: {base_b:?} -> {rec_b:?}");
-        assert!(rec_b.font_px > base_b.font_px, "larger font after bad_tight_box: {base_b:?} -> {rec_b:?}");
+        assert!(!rec_b.outline.is_empty(), "bad_tight_box must keep curved outline: {rec_b:?}");
+        assert!(rec_b.text[2] * rec_b.text[3] >= base_b.text[2] * base_b.text[3], "text area must not shrink: {base_b:?} -> {rec_b:?}");
+        assert!(rec_b.font_px >= base_b.font_px, "font must not shrink: {base_b:?} -> {rec_b:?}");
+        // Every corner of the expanded text rect stays strictly inside ellipse e2 (cx=160, cy=300, rx=38, ry=135).
+        for [cx, cy] in [
+            [rec_b.text[0], rec_b.text[1]],
+            [rec_b.text[0] + rec_b.text[2], rec_b.text[1]],
+            [rec_b.text[0], rec_b.text[1] + rec_b.text[3]],
+            [rec_b.text[0] + rec_b.text[2], rec_b.text[1] + rec_b.text[3]],
+        ] {
+            let norm = ((cx as f64 - 160.0) / 38.0).powi(2) + ((cy as f64 - 300.0) / 135.0).powi(2);
+            assert!(norm <= 1.0, "text corner ({cx}, {cy}) escaped oval e2: norm={norm:.3}");
+        }
     }
 
-    // 2. merged_balloons -> neck split + share_out produces 2 parts.
+    // 2. merged_balloons -> splits along longer vertical axis (top/bottom) and keeps every corner inside ellipse e2.
     {
         let png = cramped_page_png(2);
         let two_sent = "잠깐만 기다려 봐 지금 당장 설명할게! 이건 함정이니까 절대 속지 말고 얼른 도망쳐야 해!";
@@ -274,6 +285,19 @@ fn decision_diagnoses_recover_box_split_verbosity_drop_and_preserve_small_text()
         assert_eq!(dec.count(), 1);
         assert_eq!(out.boxes[0].parts.len(), 2, "expected 2 split parts: {:?}", out.boxes[0]);
         assert!(out.boxes[0].parts.iter().all(|p| !p.ko.is_empty()));
+        // Tall vertical oval e2 must split top/bottom (distinct y), not left/right.
+        assert_ne!(out.boxes[0].parts[0].text[1], out.boxes[0].parts[1].text[1], "tall oval should split top-to-bottom: {:?}", out.boxes[0].parts);
+        for p in &out.boxes[0].parts {
+            for [cx, cy] in [
+                [p.text[0], p.text[1]],
+                [p.text[0] + p.text[2], p.text[1]],
+                [p.text[0], p.text[1] + p.text[3]],
+                [p.text[0] + p.text[2], p.text[1] + p.text[3]],
+            ] {
+                let norm = ((cx as f64 - 160.0) / 38.0).powi(2) + ((cy as f64 - 300.0) / 135.0).powi(2);
+                assert!(norm <= 1.0, "split part corner ({cx}, {cy}) escaped oval e2: norm={norm:.3}");
+            }
+        }
     }
 
     // 3. translation_too_verbose -> at most 1 batched concise re-translation per page,
@@ -337,14 +361,21 @@ fn decision_diagnoses_recover_box_split_verbosity_drop_and_preserve_small_text()
         assert_eq!((out.boxes[0].w, out.boxes[0].h, out.boxes[0].font_px), (0, 0, 0));
     }
 
-    // 5. OpenAI provider uses /v1/decisions with gpt-6-luna, Bearer auth, predicate + choice.
+    // 5. OpenAI provider uses /v1/decisions with gpt-6-luna, Bearer auth, predicate + choice,
+    // and parses spaced/indented standalone JSON for concise re-translation (F1).
     {
         let png = cramped_page_png(5);
-        let vlm = MockHttp::start(move |_| {
-            let content = json!({"items": [flagged_item(long_ko)]});
-            (200, json!({"choices": [{"message": {"content": content.to_string()}}]}).to_string())
+        let vlm = MockHttp::start(move |rec| {
+            let prompt = rec.body["messages"][0]["content"].as_str().unwrap_or("");
+            if prompt.contains("Shorten each Korean") {
+                let spaced = "{\n  \"ko\": [ \"잠깐만!\" ]\n}";
+                (200, json!({"choices": [{"message": {"content": spaced}}]}).to_string())
+            } else {
+                let content = json!({"items": [flagged_item(long_ko)]});
+                (200, json!({"choices": [{"message": {"content": content.to_string()}}]}).to_string())
+            }
         });
-        let dec = MockHttp::start(|_| openai_decision_response(0.95, "bad_tight_box"));
+        let dec = MockHttp::start(|_| openai_decision_response(0.95, "translation_too_verbose"));
         let dirs = Dirs::new();
         let b = Backend::open(dirs.data.clone(), None, Arc::new(Device(dirs.export.clone())))
             .unwrap()
@@ -361,7 +392,177 @@ fn decision_diagnoses_recover_box_split_verbosity_drop_and_preserve_small_text()
         assert_eq!(reqs[0].body["model"], "gpt-6-luna");
         assert_eq!(reqs[0].body["questions"][0]["type"], "predicate");
         assert_eq!(reqs[0].body["questions"][1]["type"], "choice");
-        assert!(out.boxes[0].w > 0 && out.boxes[0].font_px > 0);
+        assert_eq!(out.boxes[0].ko, "잠깐만!", "spaced/indented OpenAI concise JSON must parse cleanly");
+        assert_eq!(vlm.count(), 2);
+    }
+}
+
+#[test]
+fn referee_recoveries_persist_across_context_layout_recompute_and_save_retries() {
+    // (a) `not_dialogue` is stored with status='skip', excluded from next page's
+    // context prompt, and stays dropped after clearing ReaderPage.layout.
+    let png1 = cramped_page_png(11);
+    let png2 = cramped_page_png(12);
+    let long_ko = "잠깐만 기다려 봐 지금 당장 설명할게 진짜 중요한 이야기니까 아무 데도 가지 말고 끝까지 꼭 들어줘!";
+    let vlm = MockHttp::start(move |rec| {
+        let prompt = rec.body["contents"][0]["parts"][0]["text"].as_str().unwrap_or("");
+        if prompt.contains("chapter's pages before this one") {
+            assert!(!prompt.contains("HOLD ON A SECOND!"), "dropped non-dialogue leaked into chapter context: {prompt}");
+        }
+        gemini_items_response(json!({"items": [flagged_item(long_ko)]}))
+    });
+    let dec = MockHttp::start(|_| gemini_decision_response(0.05, "fit_ok"));
+    let dirs = Dirs::new();
+    let b = Backend::open(dirs.data.clone(), Some(vlm.url.clone()), Arc::new(Device(dirs.export.clone())))
+        .unwrap()
+        .with_decision_base(dec.url.clone());
+    b.put_key(KeyIn { key: "AIzaPersistKey_123456789012".into() }).unwrap();
+
+    let first = b.read_page(PageIn { src: "https://cdn.example/1.png".into(), image: Some(png1.clone()), page_url: "https://manga.example/c/persist".into(), title: "Persist".into(), index: 0 }).unwrap();
+    assert_eq!((first.boxes[0].w, first.boxes[0].h), (0, 0));
+    {
+        let conn = rusqlite::Connection::open(dirs.data.join("translator.sqlite3")).unwrap();
+        let status: String = conn.query_row("SELECT status FROM Translation LIMIT 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(status, "skip", "not_dialogue must persist as skip");
+        conn.execute("UPDATE ReaderPage SET layout = NULL", []).unwrap();
+    }
+    let recomputed = b.read_page(PageIn { src: "https://cdn.example/1.png".into(), image: Some(png1), page_url: "https://manga.example/c/persist".into(), title: "Persist".into(), index: 0 }).unwrap();
+    assert!(recomputed.saved);
+    assert_eq!((recomputed.boxes[0].w, recomputed.boxes[0].h), (0, 0), "not_dialogue must stay dropped on layout recompute");
+    assert_eq!(dec.count(), 1, "recompute must issue 0 Decision calls");
+
+    // Next page in the same chapter must not see the dropped non-dialogue line in context.
+    let _second = b.read_page(PageIn { src: "https://cdn.example/2.png".into(), image: Some(png2), page_url: "https://manga.example/c/persist".into(), title: "Persist".into(), index: 1 }).unwrap();
+
+    // (b) Failed save retry preserves refereed `boxes` (merged_balloons split) without losing them.
+    let png3 = cramped_page_png(13);
+    let two_sent = "잠깐만 기다려 봐 지금 당장 설명할게! 이건 함정이니까 절대 속지 말고 얼른 도망쳐야 해!";
+    let vlm3 = MockHttp::start(move |_| gemini_items_response(json!({"items": [flagged_item(two_sent)]})));
+    let dec3 = MockHttp::start(|_| gemini_decision_response(0.95, "merged_balloons"));
+    let d3 = Dirs::new();
+    let b3 = Backend::open(d3.data.clone(), Some(vlm3.url.clone()), Arc::new(Device(d3.export.clone())))
+        .unwrap()
+        .with_decision_base(dec3.url.clone());
+    b3.put_key(KeyIn { key: "AIzaRetryKey_1234567890123".into() }).unwrap();
+    let blocker = d3.data.join("strips");
+    std::fs::write(&blocker, b"blocked").unwrap();
+    let failed = read_png(&b3, &png3);
+    assert!(failed.save_error.is_some());
+    assert_eq!(failed.boxes[0].parts.len(), 2);
+
+    std::fs::remove_file(&blocker).unwrap();
+    let retried = read_png(&b3, &png3);
+    assert!(retried.save_error.is_none());
+    assert_eq!(retried.boxes[0].parts, failed.boxes[0].parts, "save retry must preserve refereed split parts");
+    assert_eq!(dec3.count(), 1);
+    {
+        let conn = rusqlite::Connection::open(d3.data.join("translator.sqlite3")).unwrap();
+        conn.execute("UPDATE ReaderPage SET layout = NULL", []).unwrap();
+    }
+    let recomputed3 = read_png(&b3, &png3);
+    assert_eq!(recomputed3.boxes[0].parts.len(), 2, "merged_balloons must persist across layout recompute");
+    assert_eq!(dec3.count(), 1);
+}
+
+#[test]
+fn hosted_conflict_referee_preserves_guest_dialogue_and_updates_single_part() {
+    // Draw a tall oval balloon holding a single continuous block of 20 letters
+    // (no empty gap between rows) so `hosts` attaches the second item onto the
+    // first item's block (`hosted_conflict = true`) with a single `b.parts[0]`.
+    let (w, h) = (600u32, 600u32);
+    let mut img = Rgb { w, h, px: vec![120; (w * h * 3) as usize] };
+    let mut put = |x: u32, y: u32, v: u8| img.px[((y * w + x) * 3) as usize..][..3].fill(v);
+    for y in 0..h {
+        for x in 0..w {
+            let e = ((x as f64 - 300.0) / 110.0).powi(2) + ((y as f64 - 300.0) / 140.0).powi(2);
+            if e <= 1.0 {
+                put(x, y, 255);
+            } else if e <= 1.07 {
+                put(x, y, 0);
+            }
+        }
+    }
+    // 5 rows of 4 hollow letters spaced tightly so `blocks` groups them into one block.
+    for row in 0..5u32 {
+        let y0 = 230 + row * 24;
+        for col in 0..4u32 {
+            let x0 = 256 + col * 24;
+            for y in y0..y0 + 18 {
+                for x in x0..x0 + 16 {
+                    if x < x0 + 3 || x >= x0 + 13 || y < y0 + 3 || y >= y0 + 15 {
+                        put(x, y, 0);
+                    }
+                }
+            }
+        }
+    }
+    // Nested boxes on the single 20-letter block force `balloon::split` to
+    // return None while `hosts` attaches item 1 onto item 0 (`hosted_conflict = true`).
+    let hosted_items = json!({"items": [
+        {"box_2d": [375, 420, 590, 580], "balloon_2d": [260, 315, 740, 685], "speaker": "Hero", "src": "FIRST LINE", "ko": "첫 번째 대사야."},
+        {"box_2d": [430, 440, 550, 560], "balloon_2d": [260, 315, 740, 685], "speaker": "Hero", "src": "SECOND LINE", "ko": "두 번째 대사도 꼭 있어!"}
+    ]});
+
+    // (a) BadTightBox preserves guest line in b.parts[0].ko.
+    {
+        let mut img_a = Rgb { w, h, px: img.px.clone() };
+        img_a.px[0] = 21;
+        let png = export::encode_png(&img_a).unwrap();
+        let hi = hosted_items.clone();
+        let vlm = MockHttp::start(move |_| gemini_items_response(hi.clone()));
+        let dec = MockHttp::start(|_| gemini_decision_response(0.95, "bad_tight_box"));
+        let dirs = Dirs::new();
+        let b = Backend::open(dirs.data.clone(), Some(vlm.url.clone()), Arc::new(Device(dirs.export.clone())))
+            .unwrap()
+            .with_decision_base(dec.url.clone());
+        b.put_key(KeyIn { key: "AIzaHostTight_123456789012".into() }).unwrap();
+        let out = read_png(&b, &png);
+        let text = out.boxes[0].parts.first().map(|p| p.ko.as_str()).unwrap_or(&out.boxes[0].ko);
+        assert!(text.contains("첫 번째") && text.contains("두 번째"), "guest lost on bad_tight_box: {:?}", out.boxes[0]);
+    }
+
+    // (b) MergedBalloons preserves both host and guest dialogue across parts.
+    {
+        let mut img_b = Rgb { w, h, px: img.px.clone() };
+        img_b.px[0] = 22;
+        let png = export::encode_png(&img_b).unwrap();
+        let hi = hosted_items.clone();
+        let vlm = MockHttp::start(move |_| gemini_items_response(hi.clone()));
+        let dec = MockHttp::start(|_| gemini_decision_response(0.95, "merged_balloons"));
+        let dirs = Dirs::new();
+        let b = Backend::open(dirs.data.clone(), Some(vlm.url.clone()), Arc::new(Device(dirs.export.clone())))
+            .unwrap()
+            .with_decision_base(dec.url.clone());
+        b.put_key(KeyIn { key: "AIzaHostMerge_123456789012".into() }).unwrap();
+        let out = read_png(&b, &png);
+        let joined = out.boxes[0].parts.iter().map(|p| p.ko.as_str()).collect::<Vec<_>>().join(" ");
+        assert!(joined.contains("첫 번째") && joined.contains("두 번째"), "guest lost on merged_balloons: {:?}", out.boxes[0]);
+    }
+
+    // (c) TranslationTooVerbose updates b.parts[0].ko (not only b.ko).
+    {
+        let mut img_c = Rgb { w, h, px: img.px.clone() };
+        img_c.px[0] = 23;
+        let png = export::encode_png(&img_c).unwrap();
+        let hi = hosted_items;
+        let vlm = MockHttp::start(move |rec| {
+            let prompt = rec.body["contents"][0]["parts"][0]["text"].as_str().unwrap_or("");
+            if prompt.contains("Shorten each Korean") {
+                let body = json!({"candidates": [{"content": {"role": "model", "parts": [{"text": "첫째! 둘째!\"]}"}]}}]});
+                (200, body.to_string())
+            } else {
+                gemini_items_response(hi.clone())
+            }
+        });
+        let dec = MockHttp::start(|_| gemini_decision_response(0.95, "translation_too_verbose"));
+        let dirs = Dirs::new();
+        let b = Backend::open(dirs.data.clone(), Some(vlm.url.clone()), Arc::new(Device(dirs.export.clone())))
+            .unwrap()
+            .with_decision_base(dec.url.clone());
+        b.put_key(KeyIn { key: "AIzaHostVerbose_1234567890".into() }).unwrap();
+        let out = read_png(&b, &png);
+        assert_eq!(out.boxes[0].parts[0].ko, "첫째! 둘째!", "b.parts[0] must carry shortened text: {:?}", out.boxes[0]);
+        assert_eq!(out.boxes[0].ko, "첫째! 둘째!");
     }
 }
 
